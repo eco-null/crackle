@@ -21,10 +21,11 @@ I wanted the feeling of a record player in the room while music plays from a str
 **A turntable that behaves like one**
 
 - The platter spins up under torque and coasts down. The tonearm lifts on its cue, travels on a smooth curve, sets down on the lead-in and tracks inward with the song. It cues up when you pause and returns to its rest when you stop.
-- Drag the arm anywhere on the record to seek.
+- Drag the arm anywhere on the record to seek, or click the progress bar.
+- If you want it, the record makes its own sound: a needle drop, a little rumble, and crackle that comes round again with every turn. Off by default, in **Turntable → Sound**.
 - When the album changes, the arm parks, the platter stops, and the record lifts off and is replaced. The cover art is printed on the label and turns with the record.
 - A pop-up stylus lamp rakes a warm V of light across the grooves toward the needle, with a little dust drifting in the beam.
-- 33⅓, 45 and 78 rpm, pitch fader, dust cover.
+- 33⅓, 45 and 78 rpm, pitch fader, dust cover. At the right speed the strobe's orange light holds a row of dots on the platter still; move the pitch and they start to creep.
 
 **Lit by the room it is in**
 
@@ -80,7 +81,8 @@ YouTube videos play in a small card you can drag anywhere. Two optional settings
 - Controls and cursor hide after a few seconds. On a remote, the first arrow press brings them back.
 - The screen stays awake while music plays.
 - The camera drifts very slowly, so no pixel holds the same image for long (kind to OLED panels).
-- When the record is stopped it renders at half rate, and shadows redraw only when something moves.
+- When the record is stopped almost nothing is drawn but the dust in the lamp's beam, and shadows redraw only when something moves.
+- It is built to stay on: a dropped connection does not sign you out of Spotify, and the picture comes back by itself if the graphics driver restarts.
 - Works from phone to ultrawide.
 
 <br clear="right">
@@ -98,6 +100,8 @@ YouTube videos play in a small card you can drag anywhere. Two optional settings
 | S | Sources | Esc | Close a panel |
 | Q | Queue | Shift+Enter | Add the selected result to the queue |
 
+Media keys, headphone buttons and the lock screen work too.
+
 ## Install it as an app
 
 Crackle is a web app you can install: in Chrome or Edge press the install button in the dock (or the icon in the address bar), on Android use **Add to Home screen**, on iPhone and iPad **Share → Add to Home Screen**. It opens in its own window without browser chrome, and it opens even without a connection (music still needs one).
@@ -112,7 +116,7 @@ cd crackle
 npm start            # serves on http://127.0.0.1:5173
 ```
 
-Any static file server works too. It is plain HTML, CSS and ES modules.
+Any static file server works too. It is plain HTML, CSS and ES modules. `npm test` checks the Spotify session, link and lyrics handling.
 
 ### Spotify
 
@@ -133,10 +137,10 @@ Search uses public [Piped](https://github.com/TeamPiped/Piped) mirrors, which ar
 
 ## How it's built
 
-- **three.js 0.170** from jsDelivr, no bundler. Physically based materials with anisotropic brushed metal, clear-coated lacquer, knurled normals and a generated groove normal map. VSM soft shadows, ground-truth ambient occlusion, neutral tone mapping.
+- **three.js 0.170** from jsDelivr, no bundler. Physically based materials with anisotropic brushed metal, clear-coated lacquer, knurled normals and record grooves computed in the shader. The hardware reflects the deck it stands on, and the lacquer and the vinyl reflect the hardware (planar reflections, redrawn only when the view or a part moves). Close up the lens has a shallow depth of field, focused on the stylus. VSM soft shadows, ground-truth ambient occlusion, neutral tone mapping before the multisampled edges are averaged.
 - **Real scale in centimetres:** 12" record, 23 cm tonearm with 22° offset, lead-in at 14.75 cm, run-out at 6.4 cm.
 - **Motion:** quintic minimum-jerk arm travel, hydraulic cue descent, torque-limited platter, critically damped springs for knobs, faders and lid.
-- **Adaptive quality:** if frames run slow for a few seconds, the pixel ratio drops, then post-processing switches off.
+- **Adaptive quality:** three tiers picked from the device; if frames run late the resolution drops, then the tier, and both come back when there is room. Shaders compile in the background before the first frame, so the page never freezes.
 
 ```
 index.html        page and controls
@@ -146,6 +150,7 @@ js/app.js         state, search, panels, keys
 js/materials.js   bodies, pressings, hardware, rooms
 js/sources/       spotify.js, youtube.js, local.js
 js/lyrics.js      LRCLIB lookup
+js/surface.js     needle drop and surface noise
 ```
 
 ## Credits

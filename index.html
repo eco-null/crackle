@@ -15,6 +15,17 @@
   <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="Crackle">
+  <script>
+    // (stands before the stylesheets: a script behind them waits for them, and the modules with it)
+    // shown in the player's place when the page cannot start: a blocked or offline library, or no WebGL
+    window.crackleFailed = (title, text) => {
+      document.getElementById('t-title').textContent = title;
+      document.getElementById('t-artist').textContent = text;
+      document.getElementById('transport').hidden = true;
+    };
+  </script>
+  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+  <link rel="preconnect" href="https://dl.polyhaven.org" crossorigin>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
@@ -22,12 +33,38 @@
   <script type="importmap">
     {
       "imports": {
-        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js",
         "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
       }
     }
   </script>
-  <script type="module" src="js/app.js"></script>
+  <!-- every module at once, instead of finding them one import after another -->
+  <link rel="modulepreload" href="js/deck3d.js">
+  <link rel="modulepreload" href="js/materials.js">
+  <link rel="modulepreload" href="js/config.js">
+  <link rel="modulepreload" href="js/lyrics.js">
+  <link rel="modulepreload" href="js/surface.js">
+  <link rel="modulepreload" href="js/sources/spotify.js">
+  <link rel="modulepreload" href="js/sources/radio.js">
+  <link rel="modulepreload" href="js/sources/youtube.js">
+  <link rel="modulepreload" href="js/sources/local.js">
+  <link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js">
+  <link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/postprocessing/EffectComposer.js">
+  <link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/postprocessing/Pass.js">
+  <link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/postprocessing/MaskPass.js">
+  <link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/postprocessing/RenderPass.js">
+  <link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/postprocessing/ShaderPass.js">
+  <link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/postprocessing/GTAOPass.js">
+  <link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/shaders/CopyShader.js">
+  <link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/shaders/GTAOShader.js">
+  <link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/shaders/PoissonDenoiseShader.js">
+  <link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/math/SimplexNoise.js">
+  <link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/loaders/RGBELoader.js">
+  <link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/geometries/RoundedBoxGeometry.js">
+  <link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/lights/RectAreaLightUniformsLib.js">
+  <link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/lights/RectAreaLightTexturesLib.js">
+  <link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/utils/BufferGeometryUtils.js">
+  <script type="module" src="js/app.js" onerror="crackleFailed('Crackle could not load', 'A part of the page did not arrive. Check the connection, or a blocker that stops cdn.jsdelivr.net, then reload.')"></script>
 </head>
 <body class="booting tone-light">
   <svg width="0" height="0" style="position:absolute" aria-hidden="true">
@@ -60,7 +97,7 @@
   </svg>
 
   <div id="room" aria-hidden="true">
-    <div class="room-img"></div><div class="room-img"></div>
+    <canvas class="room-img"></canvas><canvas class="room-img"></canvas>
     <div class="room-glow"></div>
     <div class="room-veil"></div>
   </div>
@@ -84,15 +121,15 @@
     </div>
   </header>
 
-  <main id="panel" aria-live="polite">
+  <main id="panel">
     <div id="cover" class="empty"><img alt="" hidden></div>
     <div id="yt-slot" aria-hidden="true"></div>
     <p class="src-line mono"><span class="dot"></span><span id="src-label">no record</span></p>
-    <h1 id="t-title">Put a record on</h1>
-    <p id="t-artist">Search a song, paste a link or drop your files.</p>
+    <h1 id="t-title" aria-live="polite">Put a record on</h1>
+    <p id="t-artist" aria-live="polite">Search a song, paste a link or drop your files.</p>
     <p id="t-album" class="mono"></p>
     <div id="progress" hidden>
-      <div class="bar"><i></i></div>
+      <div class="bar" id="seek" role="slider" tabindex="0" aria-label="Position in the song" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0"><span><i></i></span></div>
       <div class="times mono"><span id="t-pos">0:00</span><span id="t-dur">0:00</span></div>
     </div>
     <div id="transport">
@@ -186,6 +223,10 @@
     <div class="vinyls" id="metals" role="radiogroup" aria-label="Hardware finish"></div>
     <div class="label mono">Pressing</div>
     <div class="vinyls" id="vinyls" role="radiogroup" aria-label="Pressing"></div>
+    <div class="label mono">Sound</div>
+    <div class="toggles">
+      <label class="switch"><input type="checkbox" id="o-surface"><span>Needle drop and surface noise</span></label>
+    </div>
     <div class="label mono">Screen</div>
     <div class="toggles">
       <label class="switch"><input type="checkbox" id="o-clock"><span>Clock</span></label>

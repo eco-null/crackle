@@ -61,5 +61,5 @@ export const ROOMS = [
   { id: 'bar', name: 'Late bar', tone: 'dark', img: 'room-bar', light: { key: '#ffb866', keyI: .6, boxI: .55, rimI: 1.6 } },
   { id: 'fireplace', name: 'Fireplace', tone: 'dark', img: 'room-fireplace', light: { flicker: 1 } },
   { id: 'city', name: 'City night', tone: 'dark', img: 'room-city' },
-  { id: 'neon', name: 'Neon', tone: 'dark', img: 'room-neon', light: { key: '#ff4fd2', rim: '#3fdcff', keyI: .9, rimI: 1.7 } },
+  { id: 'neon', name: 'Neon', tone: 'dark', img: 'room-neon', light: { key: '#ff4fd2', rim: '#3fdcff', keyI: .9, rimI: 1.7, shade: .4 } },
 ];

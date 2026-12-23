@@ -4,6 +4,7 @@ import { SpotifySource, parseSpotify } from './sources/spotify.js';
 import { YouTubeSource, parseYouTube, searchYouTube } from './sources/youtube.js';
 import { LocalSource } from './sources/local.js';
 import { fetchLyrics } from './lyrics.js';
+import { SurfaceNoise } from './surface.js';
 
 const $ = (s) => document.querySelector(s);
 const body = document.body;
@@ -12,7 +13,7 @@ const body = document.body;
 const PREFS_KEY = 'vinyl.prefs.v2';
 const prefs = Object.assign({
   material: 'walnut', vinyl: 'black', room: 'cream', lyrics: true, lid: false, focus: false, focusLyrics: false,
-  clock: false, motion: true, glow: true, blur: 8, rpm: 33, metal: 'silver', layout: 'classic', quality: 'auto', volume: .8, ytPanel: false, ytGhost: false,
+  clock: false, motion: true, glow: true, blur: 8, rpm: 33, metal: 'silver', layout: 'classic', quality: 'auto', volume: .8, surface: false, ytPanel: false, ytGhost: false,
 }, (() => { try { return JSON.parse(localStorage.getItem(PREFS_KEY)) || {}; } catch { return {}; } })());
 const save = () => { try { localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)); } catch { /* private mode */ } };
 // rooms renamed when the photographed set replaced the first backdrops
@@ -39,18 +40,22 @@ const onState = (s) => {
   const prevId = state.track?.id || null;
   Object.assign(state, s, { at: performance.now() });
   if (prevId !== (s.track?.id || null)) onTrackChange();
-  if (state.playing) keepAwake();
+  keepAwake();
+  noise.update({ down: noise.down && state.playing });      // also while the page is hidden and the deck stands still
+  if ('mediaSession' in navigator && active !== spotify) navigator.mediaSession.playbackState = !state.track ? 'none' : state.playing ? 'playing' : 'paused';
   renderStatus();
 };
 const onStatus = (src, st, msg) => {
+  // a source that keeps failing (the network is down, say) says so once, not at every retry
+  if (msg && st === 'error' && status[src] !== 'error') toast(msg, true);
   if (st !== 'profile') status[src] = st;
-  if (msg && st === 'error') toast(msg, true);
   renderStatus();
 };
 
+const noise = new SurfaceNoise();
 const spotify = new SpotifySource({ onState, onStatus });
 // every click or key press can unlock the Spotify player's audio (see SpotifySource.unlockAudio)
-for (const type of ['pointerdown', 'keydown']) addEventListener(type, () => spotify.unlockAudio(), { capture: true });
+for (const type of ['pointerdown', 'keydown']) addEventListener(type, () => { spotify.unlockAudio(); noise.unlock(); }, { capture: true });
 spotify.onNotice = (kind, message) => {
   if (kind === 'autoplay') { toast('Click anywhere to start the music.'); return; }
   // the browser's DRM licence was refused mid-song (Zen, for one, has no Widevine licence yet)
@@ -78,17 +83,28 @@ function position() {
   return state.track.duration ? Math.min(p, state.track.duration) : p;
 }
 
+function seekTo(ms) {
+  const d = state.track?.duration;
+  if (!active || !d) return;
+  ms = Math.max(0, Math.min(d - 200, ms));
+  state.position = ms; state.at = performance.now();
+  run(() => active.seek(ms));
+}
+
 // ---------- the deck ----------
-const tt = new Turntable($('#deck'), {
-  onStartStop: () => togglePlay(),
-  onSpeed: (rpm) => { prefs.rpm = rpm; save(); },
-  onSeek: (p) => {
-    if (!active || !state.track?.duration) return;
-    const ms = p * state.track.duration;
-    state.position = ms; state.at = performance.now();
-    run(() => active.seek(ms));
-  },
-});
+const tt = (() => {
+  try {
+    return new Turntable($('#deck'), {
+      onStartStop: () => togglePlay(),
+      onSpeed: (rpm) => { prefs.rpm = rpm; save(); },
+      onSeek: (p) => seekTo(p * (state.track?.duration || 0)),
+      onReady: () => body.classList.remove('booting'),
+    });
+  } catch (e) {
+    window.crackleFailed('This browser cannot draw the turntable', 'It needs WebGL 2. Turn on hardware acceleration in the browser settings, or open Crackle in a current Chrome, Edge, Firefox or Safari.');
+    throw e;
+  }
+})();
 tt.setSpeed(prefs.rpm);
 tt.onLabel = (color) => {
   document.documentElement.style.setProperty('--album', color || 'transparent');
@@ -129,7 +145,7 @@ if (new URLSearchParams(location.search).has('debug')) {
       `fps      ${s.fps.toFixed(0)}  refresh ${tt.refreshHz || '?'} Hz`,
       `gpu      ${s.gpu == null ? 'n/a' : s.gpu.toFixed(2) + ' ms'}   cpu ${s.cpu.toFixed(2)} ms`,
       `calls    ${s.calls}   tris ${(s.tris / 1000).toFixed(0)}k`,
-      `aa       ${tt.T.msaa ? 'msaa' + tt.T.msaa : tt.T.aa}${tt.accum.enabled ? `  accum ${tt.accum.n}/${tt.accum.max}` : ''}${tt.sharpen.enabled ? `  sharpen ${tt.sharpenAmount.toFixed(2)}` : ''}`,
+      `aa       msaa${tt.T.msaa}${tt.accum.enabled ? `  accum ${tt.accum.n}/${tt.accum.max}` : ''}${tt.sharpen.enabled ? `  sharpen ${tt.sharpenAmount.toFixed(2)}` : ''}`,
       `ao       ${tt.ao.enabled ? per('ao') + '/s' : 'off'}   shadows ${per('shadows')}/s`,
       `drawn    ${(drawn / sec).toFixed(1)}/s   resting ${drawn + rested ? Math.round(rested / (drawn + rested) * 100) : 0}%   dust only ${per('fx')}/s`,
       `build    ${s.build} ms   programs ${tt.renderer.info.programs?.length}`,
@@ -163,26 +179,36 @@ function cycle(list, key, dir = 1, label) {
 }
 
 // ---------- room ----------
-// The photo is blurred and given the cover's glow once, into a picture, instead of the browser blurring
+// The photo is blurred and given the cover's glow once, into a canvas, instead of the browser blurring
 // a full-screen layer and soft-light blending a glow under the live deck on every frame.
 const canBake = (() => {
   try { const g = document.createElement('canvas').getContext('2d'); g.filter = 'blur(2px)'; return g.filter === 'blur(2px)'; } catch { return false; }
 })();
-let roomPhoto = null, bakeTimer, bakeSeq = 0;
-const bakedUrls = new Set();
-function bakeRoom(img) {
+let roomPhoto = null, bakeTimer;
+// a soft blur has fewer than 256 steps over half a screen, which shows as bands: a grain of one or two
+// levels, tiled over the picture, hides them
+let grain = null;
+function grainTile() {
+  if (grain) return grain;
+  grain = document.createElement('canvas'); grain.width = grain.height = 256;
+  const g = grain.getContext('2d'), im = g.createImageData(256, 256);
+  for (let i = 0; i < im.data.length; i += 4) { im.data[i] = im.data[i + 1] = im.data[i + 2] = Math.random() < .5 ? 0 : 255; im.data[i + 3] = Math.random() * 5; }
+  g.putImageData(im, 0, 0);
+  return grain;
+}
+function bakeRoom(cv, img) {
   // .room-img is inset by -4 %; background-size: cover gives CSS px per photo px
   const W = innerWidth * 1.08, H = innerHeight * 1.08, nw = img.naturalWidth, nh = img.naturalHeight;
-  if (!W || !H || !nw || !nh) return Promise.resolve(null);   // a hidden window has no size yet
+  if (!W || !H || !nw || !nh) return false;   // a hidden window has no size yet
   const cover = Math.max(W / nw, H / nh), blur = prefs.blur;
-  const cw = blur >= 6 ? 960 : blur >= 2 ? 1440 : nw, k = cw / nw, ch = Math.round(nh * k);
+  const cw = blur >= 6 ? 1280 : blur >= 2 ? 1600 : nw, k = cw / nw, ch = Math.round(nh * k);
   const r = blur * k / cover, pad = Math.ceil(r * 3) + 1;
   // a bleed around the photo, so the blur never pulls transparency in from the edges
   const src = document.createElement('canvas'); src.width = cw + 2 * pad; src.height = ch + 2 * pad;
   const sg = src.getContext('2d');
   sg.drawImage(img, 0, 0, src.width, src.height);
   sg.drawImage(img, pad, pad, cw, ch);
-  const cv = document.createElement('canvas'); cv.width = cw; cv.height = ch;
+  cv.width = cw; cv.height = ch;
   const g = cv.getContext('2d');
   g.filter = `blur(${r.toFixed(2)}px) saturate(1.04)`;
   g.drawImage(src, -pad, -pad);
@@ -199,29 +225,25 @@ function bakeRoom(img) {
     g.fillStyle = gr; g.fillRect(-cw * 2, -ch * 4, cw * 4, ch * 8);
     g.restore();
   }
-  return new Promise((res) => cv.toBlob((b) => res(b ? URL.createObjectURL(b) : null), 'image/jpeg', .9));
+  if (blur >= 2) { g.fillStyle = g.createPattern(grainTile(), 'repeat'); g.fillRect(0, 0, cw, ch); }
+  return true;
 }
-// show a newly baked backdrop: crossfaded for a new room or cover, straight away while dragging the blur
-function showRoom(url, fade) {
+// Draws the backdrop into one of two layers: crossfaded for a new room or cover, straight into the one on
+// screen while dragging the blur.
+function showRoom(photo, fade) {
   const layers = $('#room').querySelectorAll('.room-img');
   const [shown, hidden] = layers[0].classList.contains('on') ? [layers[0], layers[1]] : [layers[1], layers[0]];
   const target = fade ? hidden : shown;
-  const old = target.dataset.url;
-  target.style.backgroundImage = `url("${url}")`;
-  target.dataset.url = url;
+  if (!canBake) { target.width = photo.naturalWidth; target.height = photo.naturalHeight; target.getContext('2d').drawImage(photo, 0, 0); }   // blurred in css
+  else if (!bakeRoom(target, photo)) return;
   if (fade) { hidden.classList.add('on'); shown.classList.remove('on'); }
-  if (old && bakedUrls.has(old)) setTimeout(() => { URL.revokeObjectURL(old); bakedUrls.delete(old); }, 2000);
 }
+let bakeFade = false;
 function rebake(fade, delay = 60) {
   if (!canBake || !roomPhoto) return;
+  bakeFade ||= fade;                    // a resize right after a room change must not swallow its crossfade
   clearTimeout(bakeTimer);
-  bakeTimer = setTimeout(async () => {
-    const seq = ++bakeSeq, photo = roomPhoto, url = await bakeRoom(photo);
-    if (!url) return;
-    bakedUrls.add(url);
-    if (seq !== bakeSeq || photo !== roomPhoto) { URL.revokeObjectURL(url); bakedUrls.delete(url); return; }
-    showRoom(url, fade);
-  }, delay);
+  bakeTimer = setTimeout(() => { const f = bakeFade; bakeFade = false; if (roomPhoto) showRoom(roomPhoto, f); }, delay);
 }
 addEventListener('resize', () => rebake(false, 400));
 
@@ -240,10 +262,10 @@ function applyRoom() {
     img.onload = () => {
       if ((ROOMS.find((r) => r.id === prefs.room) || ROOMS[0]) !== room) return;   // another room was picked meanwhile
       roomPhoto = img;
-      if (canBake) rebake(true, 0); else showRoom(img.src, true);
+      if (canBake) rebake(true, 0); else showRoom(img, true);
     };
     img.src = asset(room.img);
-  } else roomPhoto = null;
+  } else { roomPhoto = null; clearTimeout(bakeTimer); }
   document.querySelectorAll('.room-card').forEach((c) => c.setAttribute('aria-checked', String(c.dataset.id === room.id)));
 }
 
@@ -279,7 +301,6 @@ function onTrackChange() {
   swapText($('#t-artist'), t.artist || '');
   $('#t-album').textContent = t.album || '';
   $('#progress').hidden = false;
-  $('#progress').classList.toggle('live', !!t.live || !t.duration);
   const art = t.art || '';
   if (art) { img.src = art; img.hidden = false; cover.classList.remove('empty'); }
   else { cover.classList.add('empty'); img.hidden = true; }
@@ -379,13 +400,31 @@ function updateLyrics(pos) {
   }
 }
 
+// ---------- the progress bar: click or drag to a place in the song, arrows step five seconds ----------
+const seekBar = $('#seek');
+let seeking = null;                       // where the pointer holds the bar, in ms
+{
+  const at = (e) => { const r = seekBar.getBoundingClientRect(); return Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * state.track.duration; };
+  seekBar.addEventListener('pointerdown', (e) => { if (e.button || !state.track?.duration) return; seekBar.setPointerCapture(e.pointerId); seeking = at(e); });
+  seekBar.addEventListener('pointermove', (e) => { if (seeking != null && state.track?.duration) seeking = at(e); });
+  seekBar.addEventListener('pointerup', () => { if (seeking == null) return; const ms = seeking; seeking = null; seekTo(ms); });
+  seekBar.addEventListener('pointercancel', () => { seeking = null; });
+  seekBar.addEventListener('keydown', (e) => {
+    const step = { ArrowRight: 5000, ArrowUp: 5000, ArrowLeft: -5000, ArrowDown: -5000, PageUp: 30000, PageDown: -30000 }[e.key];
+    if (step == null || !state.track?.duration) return;
+    e.preventDefault(); e.stopPropagation(); wake();
+    seekTo(position() + step);
+  });
+}
+
 // ---------- frame loop: feeds the deck and the panel ----------
 let lastText = 0;
 const ui = {};
+const setText = (el, text) => { if (el.textContent !== text) el.textContent = text; };   // writing the same text still costs a layout
 function frame(now) {
   if (!ui.bar) Object.assign(ui, { bar: $('#progress .bar i'), pos: $('#t-pos'), dur: $('#t-dur'), play: $('#b-play'), use: $('#b-play use') });
   const t = state.track;
-  const pos = position();
+  const pos = seeking ?? position();
   if (active === youtube || ytMode !== 'card') layoutYt();
   tt.wantSpin = !!t && state.playing;
   if (t && !tt.dragArm) {
@@ -395,12 +434,21 @@ function frame(now) {
       if (k !== ui.k) { ui.k = k; ui.bar.style.transform = `scaleX(${k})`; }
     }
   }
+  noise.update({ down: state.playing && tt.needleDown, speed: tt.platterVel, volume: prefs.volume });
   if (now - lastText > 200) {
     lastText = now;
-    queueTick(pos);
+    if (seeking == null) queueTick(pos);
     if (t) {
-      ui.pos.textContent = fmt(pos);
-      ui.dur.textContent = t.duration ? fmt(t.duration) : 'live';
+      // a file's length arrives a moment after the file: until then it looks like a stream, not from then on
+      $('#progress').classList.toggle('live', !!t.live || !t.duration);
+      setText(ui.pos, fmt(pos));
+      setText(ui.dur, t.duration ? fmt(t.duration) : 'live');
+      const s = Math.floor(pos / 1000);
+      if (t.duration && ui.sec !== s) {
+        ui.sec = s;
+        seekBar.setAttribute('aria-valuemax', Math.round(t.duration / 1000)); seekBar.setAttribute('aria-valuenow', s);
+        seekBar.setAttribute('aria-valuetext', `${fmt(pos)} of ${fmt(t.duration)}`);
+      }
       updateLyrics(pos);
     }
     const playIcon = state.playing ? '#i-pause' : '#i-play';
@@ -426,6 +474,14 @@ function togglePlay() {
 }
 const next = () => { if (playNextQueued()) return; if (active) run(() => active.next()); };
 const prev = () => active && run(() => active.prev());
+// media keys, headphones and the lock screen
+if ('mediaSession' in navigator) {
+  const on = (action, fn) => { try { navigator.mediaSession.setActionHandler(action, fn); } catch { /* not offered here */ } };
+  on('play', () => { if (!state.playing) togglePlay(); });
+  on('pause', () => { if (state.playing) togglePlay(); });
+  on('nexttrack', next); on('previoustrack', prev);
+  on('seekto', (d) => { if (d.seekTime != null) seekTo(d.seekTime * 1000); });
+}
 
 // ---------- search: previews without an account, Spotify when connected, links ----------
 let searchCtl = null, results = [], sel = -1, searchTimer;
@@ -775,12 +831,21 @@ function toggleFullscreen() {
   if (document.fullscreenElement) document.exitFullscreen?.();
   else document.documentElement.requestFullscreen?.({ navigationUI: 'hide' }).catch(() => toast('Full screen is not available here.', true));
 }
-let wakeLock = null;
+// the screen stays on while music plays, and may sleep again once it has been paused for a few minutes
+let wakeLock = null, wakeAsked = false, sleepTimer = 0;
 async function keepAwake() {
-  if (wakeLock || !('wakeLock' in navigator) || document.hidden) return;
+  if (!('wakeLock' in navigator)) return;
+  if (!state.playing) {
+    if (wakeLock && !sleepTimer) sleepTimer = setTimeout(() => { sleepTimer = 0; if (!state.playing) wakeLock?.release().catch(() => {}); }, 3 * 60 * 1000);
+    return;
+  }
+  clearTimeout(sleepTimer); sleepTimer = 0;
+  if (wakeLock || wakeAsked || document.hidden) return;
+  wakeAsked = true;
   try { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => { wakeLock = null; }); } catch { /* not allowed */ }
+  wakeAsked = false;
 }
-document.addEventListener('visibilitychange', () => { if (!document.hidden && state.playing) keepAwake(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) keepAwake(); });
 function tickClock() {
   const c = $('#clock');
   c.hidden = !prefs.clock;
@@ -818,6 +883,7 @@ document.addEventListener('click', (e) => {
 document.querySelectorAll('dialog').forEach((d) => {
   d.addEventListener('click', (e) => { if (e.target === d && !d.classList.contains('side')) d.close(); });
   d.addEventListener('close', wake);
+  d.addEventListener('scroll', () => d.classList.toggle('scrolled', d.scrollTop > 6), { passive: true });
   if (d.classList.contains('side')) d.addEventListener('close', sideClosed);
 });
 // a side sheet closes on a click anywhere outside it; the dock button that opens it toggles it itself
@@ -907,6 +973,7 @@ function buildSheets() {
   bind('#o-clock', 'clock', tickClock);
   bind('#o-ytpanel', 'ytPanel', layoutYt);
   bind('#o-ytghost', 'ytGhost', layoutYt);
+  bind('#o-surface', 'surface', () => noise.setEnabled(prefs.surface));
   bind('#o-motion', 'motion', () => { tt.followPointer = prefs.motion; });
   bind('#o-glow', 'glow', () => { body.classList.toggle('glow', prefs.glow && !!tt.albumColor); rebake(true); });
   $('#o-blur').value = prefs.blur;
@@ -1122,9 +1189,10 @@ tickClock();
 renderStatus();
 placeDeck(true);
 tt.followPointer = prefs.motion;
+noise.setEnabled(prefs.surface);
+if (!document.documentElement.requestFullscreen) $('#b-full').hidden = true;      // iPhones have none
 wake();
 requestAnimationFrame(frame);
-setTimeout(() => body.classList.remove('booting'), 250);
 
 (async () => {
   try { if (await spotify.handleRedirect()) toast('Spotify connected'); } catch (e) { toast(e.message, true); }
@@ -1134,7 +1202,7 @@ setTimeout(() => body.classList.remove('booting'), 250);
   else spotify.warm();
 })();
 
-window.vinyl = { tt, state, prefs, activate, sources: { spotify, youtube, local } };
+window.vinyl = { tt, state, prefs, activate, noise, sources: { spotify, youtube, local } };
 
 // ---------- install as an app ----------
 // Chromium browsers offer installation through this event; the dock button appears only then, and
