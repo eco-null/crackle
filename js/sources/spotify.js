@@ -38,6 +38,9 @@ const store = {
   del: (k) => { try { localStorage.removeItem(k); } catch { /* ignore */ } },
 };
 
+// fetch, with a readable message when the network itself fails
+const reach = (url, opts) => fetch(url, opts).catch(() => { throw new Error('Spotify cannot be reached. Check the connection.'); });
+
 // the same page can be opened as /crackle/ or /crackle/index.html: Spotify needs one exact address
 const redirectUri = () => location.origin + location.pathname.replace(/index\.html$/, '');
 const b64url = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -47,10 +50,12 @@ export class SpotifySource {
     this.id = 'spotify';
     this.onState = onState;
     this.onStatus = onStatus;
+    this.on = false;                      // the page's current source, between start() and stop()
     this.deviceId = null;
     this.sdkActive = false;
     this.lastSdkAt = 0;
     this.pollTimer = null;
+    this.pollRun = 0;
   }
 
   get clientId() { return store.get(K.client) || SPOTIFY_CLIENT_ID || ''; }
@@ -91,14 +96,15 @@ export class SpotifySource {
   }
 
   async exchange(params) {
-    const res = await fetch(TOKEN, {
+    const res = await reach(TOKEN, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({ client_id: this.clientId, ...params }),
     });
-    if (!res.ok) throw new Error(`Spotify token request failed (${res.status}).`);
+    if (!res.ok) throw Object.assign(new Error(`Spotify token request failed (${res.status}).`), { status: res.status });
     const j = await res.json();
     const prev = store.get(K.tok) || {};
+    if (params.grant_type === 'refresh_token' && !prev.refresh) return;      // logged out while it was on its way
     store.set(K.tok, {
       access: j.access_token,
       refresh: j.refresh_token || prev.refresh,
@@ -110,24 +116,46 @@ export class SpotifySource {
   async token() {
     const t = store.get(K.tok);
     if (!t) throw new Error('Not connected to Spotify.');
-    if (Date.now() < t.expires) return t.access;
-    try {
-      await this.exchange({ grant_type: 'refresh_token', refresh_token: t.refresh });
-    } catch (e) {
-      this.logout();
-      throw e;
-    }
-    return store.get(K.tok).access;
+    if (Date.now() >= t.expires) await this.refresh();
+    const now = store.get(K.tok);
+    if (!now) throw new Error('Not connected to Spotify.');
+    return now.access;
   }
 
-  async api(path, { method = 'GET', body } = {}) {
-    const res = await fetch(API + path, {
+  // One renewal at a time: Spotify hands out a new refresh token with every use and refuses the old one,
+  // so two requests racing each other would end the session. Only Spotify's own "no" logs out; a
+  // connection that is down for a moment does not.
+  refresh() {
+    this.refreshing ||= (async () => {
+      const t = store.get(K.tok);
+      try {
+        await this.exchange({ grant_type: 'refresh_token', refresh_token: t?.refresh });
+      } catch (e) {
+        const now = store.get(K.tok);
+        if (now && now.access !== t?.access) return;                          // another tab renewed it first
+        if (e.status === 400 || e.status === 401) { this.logout(); throw new Error('Spotify session ended. Connect again.'); }
+        throw e;
+      }
+    })().finally(() => { this.refreshing = null; });
+    return this.refreshing;
+  }
+
+  async api(path, { method = 'GET', body, renewed = false } = {}) {
+    const access = await this.token();
+    const res = await reach(API + path, {
       method,
-      headers: { Authorization: `Bearer ${await this.token()}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      headers: { Authorization: `Bearer ${access}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
       body: body ? JSON.stringify(body) : undefined,
     });
     if (res.status === 204) return null;
-    if (res.status === 401) { this.logout(); throw new Error('Spotify session ended. Connect again.'); }
+    if (res.status === 401) {
+      // a token can end before its time (revoked, or this device's clock jumped): renew it once
+      if (!renewed) {
+        if (store.get(K.tok)?.access === access) await this.refresh();
+        return this.api(path, { method, body, renewed: true });
+      }
+      this.logout(); throw new Error('Spotify session ended. Connect again.');
+    }
     if (res.status === 403) {
       // 403 is not only "no Premium": Spotify also uses it for commands that do not fit the player's
       // state right now (resume while playing, skip where skipping is not allowed): RESTRICTION_VIOLATED
@@ -139,7 +167,10 @@ export class SpotifySource {
       e.status = 403; e.reason = reason;
       throw e;
     }
-    if (res.status === 429) throw new Error('Spotify rate limit. Slowing down.');
+    if (res.status === 429) {
+      const wait = Math.min(120, Math.max(10, +res.headers.get('Retry-After') || 0)) * 1000;
+      throw Object.assign(new Error('Spotify rate limit. Slowing down.'), { status: 429, wait });
+    }
     if (!res.ok) {
       let reason = '';
       try { const j = await res.json(); reason = j?.error?.reason || j?.error?.message || ''; } catch { /* no body */ }
@@ -206,15 +237,22 @@ export class SpotifySource {
   }
 
   start() {
+    this.on = true;
     this.onStatus?.('spotify', 'connecting');
     if (!this.user) this.api('/me').then((me) => { this.user = { name: me?.display_name || me?.id || '', premium: me?.product === 'premium' }; this.onStatus?.('spotify', 'profile'); }).catch(() => {});
     this.startSdk().catch(() => { /* remote mode still works */ });
     this.poll();
   }
 
+  // Another source takes over. A poll still on its way is retired, or it would keep the account being
+  // followed (and the radio being lined up) behind the new source. The player on this page pauses; a
+  // phone or desktop app that was only being followed plays on.
   stop() {
-    clearTimeout(this.pollTimer);
-    this.pollTimer = null;
+    this.on = false;
+    this.pollRun++;
+    this.lastPlay = null;
+    for (const t of [this.pollTimer, this.keepTimer, this.volTimer]) clearTimeout(t);
+    if (this.sdkActive) this.player?.pause?.()?.catch?.(() => {});
   }
 
   // --- Web Playback SDK ---
@@ -287,7 +325,7 @@ export class SpotifySource {
           // first a fresh token and one reconnect: a token that lapsed between refreshes fails the same way
           if (!this.authRetried) {
             this.authRetried = true;
-            this.exchange({ grant_type: 'refresh_token', refresh_token: store.get(K.tok)?.refresh })
+            this.refresh()
               .then(() => { player.disconnect(); return player.connect(); })
               .then((ok) => { if (!ok) fail('auth', message); })
               .catch(() => fail('auth', message));
@@ -384,6 +422,7 @@ export class SpotifySource {
     if (!s || !s.track_window?.current_track) { this.sdkActive = false; return; }
     this.sdkActive = true;
     this.lastSdkAt = Date.now();
+    if (!this.on) return;
     const t = s.track_window.current_track;
     // the player reports changes, not time passing: look again half a minute before the end
     const left = s.duration - s.position;
@@ -403,12 +442,23 @@ export class SpotifySource {
   }
 
   // --- remote mode ---
+  // soon after a command: what an older poll still brings back is from before it
+  pollSoon(ms) {
+    if (!this.on) return;
+    this.pollRun++;
+    clearTimeout(this.pollTimer);
+    this.pollTimer = setTimeout(() => this.poll(), ms);
+  }
+
   async poll() {
     clearTimeout(this.pollTimer);
+    if (!this.on) return;
+    const run = ++this.pollRun;
     let delay = 3000;
     try {
       if (!this.sdkActive || Date.now() - this.lastSdkAt > 8000) {
         const p = await this.api('/me/player?additional_types=episode');
+        if (run !== this.pollRun) return;
         if (p && p.item) {
           this.onStatus?.('spotify', p.device?.id && p.device.id === this.deviceId ? 'ready' : 'remote');
           // follow volume changes made in the Spotify app
@@ -423,8 +473,8 @@ export class SpotifySource {
         }
       }
     } catch (e) {
-      if (!this.connected) return;
-      delay = 10000;
+      if (!this.connected || run !== this.pollRun) return;
+      delay = e.wait || 10000;
       this.onStatus?.('spotify', 'error', e.message);
     }
     this.pollTimer = setTimeout(() => this.poll(), document.hidden ? 15000 : delay);
@@ -513,7 +563,7 @@ export class SpotifySource {
   // When a song, an album or a playlist runs out, keepPlaying lines up more (see radio.js).
   async playUri(uri) {
     await this.withDevice((id) => this.api(`/me/player/play?device_id=${id}`, { method: 'PUT', body: { uris: [uri] } }));
-    setTimeout(() => this.poll(), 600);
+    this.pollSoon(600);
   }
 
   // an album, playlist or artist as Spotify plays it (in order, then on); Liked Songs as its first fifty
@@ -526,7 +576,7 @@ export class SpotifySource {
     } else {
       await this.withDevice((id) => this.api(`/me/player/play?device_id=${id}`, { method: 'PUT', body: { context_uri: item.uri } }));
     }
-    setTimeout(() => this.poll(), 600);
+    this.pollSoon(600);
   }
 
   // Spotify's own queue: what plays next on the account
@@ -583,7 +633,10 @@ export class SpotifySource {
     this.keeping = true;
     try {
       if (this.realNext(next ?? await this.queue().catch(() => []), item).length) return;
-      for (const u of await this.radioPicks(item)) await this.api(`/me/player/queue?uri=${encodeURIComponent(u)}`, { method: 'POST' });
+      for (const u of await this.radioPicks(item)) {
+        if (!this.on) return;                                                  // another source took over meanwhile
+        await this.api(`/me/player/queue?uri=${encodeURIComponent(u)}`, { method: 'POST' });
+      }
     } catch (e) {
       console.warn('[crackle] could not line up more music', e.message);
     } finally {
@@ -597,13 +650,18 @@ export class SpotifySource {
   watchEnd(item, playing, position, duration) {
     const uri = item?.uri;
     if (!uri) return;
-    if (playing) { this.lastPlay = { uri, left: duration - position, at: Date.now() }; return; }
+    if (playing) {
+      this.lastPlay = { uri, left: duration - position, at: Date.now() };
+      if (duration - position > 10000) this.rescued = null;                    // the same song, played again
+      return;
+    }
     const lp = this.lastPlay;
     if (!lp || lp.uri !== uri || this.rescued === uri) return;
     if (lp.left - (Date.now() - lp.at) > 6000 || (position > 1500 && position < duration - 1500)) return;
     this.rescued = uri;
     this.radioPicks(item, 5)
-      .then((uris) => uris.length && this.withDevice((id) => this.api(`/me/player/play?device_id=${id}`, { method: 'PUT', body: { uris } })))
+      // not if something else was started while the songs were looked up
+      .then((uris) => uris.length && this.on && this.lastPlay === lp && this.withDevice((id) => this.api(`/me/player/play?device_id=${id}`, { method: 'PUT', body: { uris } })))
       .catch((e) => console.warn('[crackle] could not start the radio', e.message));
   }
 
@@ -612,7 +670,7 @@ export class SpotifySource {
   setVolume(v) {
     this.volume = v;
     this.player?.setVolume?.(v)?.catch?.(() => {});
-    if (this.sdkActive || !this.connected || !this.pollTimer) return;
+    if (this.sdkActive || !this.connected || !this.on) return;
     clearTimeout(this.volTimer);
     this.volTimer = setTimeout(() => this.api(`/me/player/volume?volume_percent=${Math.round(v * 100)}`, { method: 'PUT' }).catch(() => {}), 250);
   }
@@ -620,7 +678,7 @@ export class SpotifySource {
   async seek(ms) {
     if (this.sdkActive && this.player) return this.player.seek(Math.round(ms));
     await this.api(`/me/player/seek?position_ms=${Math.round(ms)}`, { method: 'PUT' });
-    setTimeout(() => this.poll(), 400);
+    this.pollSoon(400);
   }
 
   // Remote control of whatever the account is playing (the desktop or phone app). Ask the account for
@@ -635,17 +693,17 @@ export class SpotifySource {
       else if (now?.device?.id) await this.api(`/me/player/play?device_id=${now.device.id}`, { method: 'PUT' });
       else await this.withDevice((id) => this.api(`/me/player/play?device_id=${id}`, { method: 'PUT' }));
     });
-    setTimeout(() => this.poll(), 400);
+    this.pollSoon(400);
   }
   async next() {
     if (this.sdkActive && this.player) return this.player.nextTrack();
     await this.command(() => this.api('/me/player/next', { method: 'POST' }));
-    setTimeout(() => this.poll(), 500);
+    this.pollSoon(500);
   }
   async prev() {
     if (this.sdkActive && this.player) return this.player.previousTrack();
     await this.command(() => this.api('/me/player/previous', { method: 'POST' }));
-    setTimeout(() => this.poll(), 500);
+    this.pollSoon(500);
   }
   // a command that no longer fits the player's state (it changed in the app meanwhile) is not an
   // error worth showing: the next poll brings the screen up to date

@@ -15,7 +15,13 @@ export class LocalSource {
     }
     // the page's queue goes first (onEnded answers true when it played something), then this list
     this.audio.addEventListener('ended', () => { if (this.onEnded?.()) return; if (this.index < this.queue.length - 1) this.next(); else this.emit(); });
-    this.audio.addEventListener('error', () => this.onStatus?.('local', 'error', 'This audio cannot be played.'));
+    // one file that cannot be played does not end the list; a list of nothing but those does
+    this.failed = 0;
+    this.audio.addEventListener('playing', () => { this.failed = 0; this.onStatus?.('local', 'ready'); });
+    this.audio.addEventListener('error', () => {
+      this.onStatus?.('local', 'error', 'This audio cannot be played.');
+      if (++this.failed < this.queue.length && this.index < this.queue.length - 1) this.play(this.index + 1);
+    });
   }
 
   setVolume(v) { this.audio.volume = v; }
@@ -33,6 +39,7 @@ export class LocalSource {
   loadItems(items, start = 0, kind = 'preview') {
     this.queue.filter((q) => q.owned).forEach((q) => URL.revokeObjectURL(q.url));
     this.queue = items;
+    this.failed = 0;
     this.kind = kind;
     this.onStatus?.('local', 'ready');
     return this.play(start);

@@ -4,6 +4,6 @@
   "private": true,
   "description": "A photoreal turntable for the big screen. Spotify, YouTube and your own files, with synced lyrics.",
   "type": "module",
-  "scripts": { "start": "node serve.mjs" },
+  "scripts": { "start": "node serve.mjs", "test": "node --test" },
   "license": "MIT"
 }

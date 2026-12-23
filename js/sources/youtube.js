@@ -41,7 +41,9 @@ function loadApi() {
     window.onYouTubeIframeAPIReady = () => { prev?.(); resolve(); };
     const s = document.createElement('script');
     s.src = 'https://www.youtube.com/iframe_api';
-    s.onerror = () => { apiPromise = null; reject(new Error('Could not load YouTube.')); };
+    const fail = () => { apiPromise = null; reject(new Error('Could not load YouTube.')); };
+    s.onerror = fail;
+    setTimeout(() => { if (!window.YT?.Player) fail(); }, 15000);     // a blocker can stop its second script silently
     document.head.appendChild(s);
   });
   return apiPromise;
@@ -82,14 +84,19 @@ export class YouTubeSource {
     this.onStatus = onStatus;
     this.mount = mount;
     this.timer = null;
+    this.asked = 0;                       // counts load() and stop(): an older request must not start playing late
   }
 
   async load(input) {
     const ref = parseYouTube(input);
     if (!ref) throw new Error('That does not look like a YouTube link.');
+    const asked = ++this.asked;
     this.onStatus?.('youtube', 'connecting');
     await loadApi();
+    if (asked !== this.asked) return;
     if (this.player) {
+      await this.ready;                   // the first video may still be setting the player up
+      if (asked !== this.asked) return;
       if (ref.list) this.player.loadPlaylist({ list: ref.list, listType: 'playlist' });
       else this.player.loadVideoById(ref.video);
     } else {
@@ -97,7 +104,7 @@ export class YouTubeSource {
       if (ref.list) Object.assign(vars, { listType: 'playlist', list: ref.list });
       const host = document.createElement('div');
       this.mount.replaceChildren(host);
-      await new Promise((resolve, reject) => {
+      this.ready = new Promise((resolve, reject) => {
         this.player = new window.YT.Player(host, {
           width: '100%', height: '100%',
           host: 'https://www.youtube-nocookie.com',
@@ -110,10 +117,13 @@ export class YouTubeSource {
               const msg = { 2: 'Invalid YouTube id.', 5: 'This video cannot play here.', 100: 'Video not found.', 101: 'The owner does not allow embedding.', 150: 'The owner does not allow embedding.' }[e.data] || 'YouTube error.';
               this.onStatus?.('youtube', 'error', msg);
               reject(new Error(msg));
+              this.onEnded?.();           // a video that cannot play does not hold up the queue
             },
           },
         });
       });
+      await this.ready.catch((e) => { this.player?.destroy?.(); this.player = null; throw e; });
+      if (asked !== this.asked) { this.player.pauseVideo?.(); return; }
     }
     this.onStatus?.('youtube', 'ready');
     clearInterval(this.timer);
@@ -164,6 +174,7 @@ export class YouTubeSource {
   seek(ms) { this.player?.seekTo?.(ms / 1000, true); }
   setVolume(v) { this.volume = v; this.player?.setVolume?.(Math.round(v * 100)); }
   stop() {
+    this.asked++;
     clearInterval(this.timer);
     this.player?.pauseVideo?.();
   }
