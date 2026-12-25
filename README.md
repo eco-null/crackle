@@ -29,7 +29,7 @@ I wanted the feeling of a record player in the room while music plays from a str
 
 **Lit by the room it is in**
 
-Each room photo also lights the deck. The photo becomes the reflection environment, and the light rig reads where the photo's window, lamp or fire is, plus its colour and brightness. In a sunny room the chrome catches the window; by the fireplace the wood glows amber and the light flickers. Some rooms add what a photo cannot say: low sun through wooden blinds lays stripes across the deck in the seventies room, olive leaves throw small shadows on the coast, and the neon room lights it magenta from one side and cyan from the other.
+Each room photo also lights the deck. The photo becomes the reflection environment, and the light rig reads where the photo's window, lamp or fire is, plus its colour and brightness. In a sunny room the chrome catches the window; by the fireplace the wood glows amber and the light flickers. Some rooms add what a photo cannot say: low sun through wooden blinds lays stripes across the deck in the seventies room, olive leaves throw small shadows on the coast, and the neon room lights it pink from one side and blue from the other.
 
 <img src="docs/customize.webp" alt="The turntable settings open on the left while the deck turns toward the viewer in a japandi room" width="100%">
 
@@ -46,6 +46,12 @@ Settings open beside the deck, not over it, so you see every change as you make 
 **In the room**
 
 Scroll out, or press O, and the camera steps back until the turntable stands in its room: on the bar's counter, on the window sill beside the cup, on the desk in the library. Where a photo has a table, the deck stands on that one, at the photo's own eye level, with its shadow and its reflection in the polish; where it has none, a table that suits the room is put there. Scroll in to look closer, the room stays round it; press O or double-click to step up to the deck again.
+
+<img src="docs/room.webp" alt="The turntable on a window sill beside a cup of tea, rain running down the glass behind it" width="100%">
+
+The shade under and around the deck is worked out from the room itself. With a window behind it the shadow falls toward you, beside a lamp it falls away from the lamp, and under a skylight it gathers round the feet.
+
+<img src="docs/rooms.webp" alt="Four rooms: natural oak on the coast, rosewood in the seventies room, smoked oak in the concrete room, cream lacquer above the city at night" width="100%">
 
 **Focus mode**
 
@@ -143,7 +149,7 @@ Search uses public [Piped](https://github.com/TeamPiped/Piped) mirrors, which ar
 ## How it's built
 
 - **three.js 0.170** from jsDelivr, no bundler. Physically based materials: turned and brushed metal with anisotropic highlights, real knurling, powder coat, clear-coated lacquer, record grooves computed in the shader. The hardware reflects the deck it stands on, and the lacquer and the vinyl reflect the hardware (planar reflections, redrawn only when the view or a part moves). Close up the lens has a shallow depth of field, focused on the stylus.
-- **Light that lands:** one key light, with the room's sun where there is one. Shadows start sharp where a part stands and open up with the distance they fall (variance soft shadow maps). In its room, metal and lacquer mirror the table and the deck's top as they are lit at that spot, leaf shadows included. The rest comes from the room's picture and is held back wherever a part covers the sky, from a shade map of the deck, analytic shading between the tonearm's parts and ground-truth ambient occlusion on screen. Tone mapping happens before the multisampled edges are averaged.
+- **Light that lands:** one key light, with the room's sun where there is one. Shadows start sharp where a part stands and open up with the distance they fall (variance soft shadow maps). In its room, metal and lacquer mirror the table and the deck's top as they are lit at that spot, leaf shadows included. The rest comes from the room's picture and is held back wherever a part covers the sky, from a shade map of the deck, analytic shading between the tonearm's parts and ground-truth ambient occlusion on screen. What reaches the table is traced: a thousand rays from every point of it into the room's picture, once per room. Tone mapping happens before the multisampled edges are averaged.
 - **Real scale in centimetres:** 12" record, 23 cm tonearm with 22° offset, lead-in at 14.75 cm, run-out at 6.4 cm.
 - **Motion:** quintic minimum-jerk arm travel, hydraulic cue descent, torque-limited platter, critically damped springs for knobs, faders and lid.
 - **Adaptive quality:** three tiers picked from the device; if frames run late the resolution drops, then the tier, and both come back when there is room. Shaders compile in the background before the first frame, so the page never freezes.
@@ -161,7 +167,7 @@ js/surface.js     needle drop and surface noise
 
 ## Credits
 
-- Room photos and the wenge, smoked oak and marble textures were generated for this project with Codex.
+- Room photos and the wenge, smoked oak, rosewood and marble textures were generated for this project with Codex.
 - Wood scans and the studio HDRI: [Poly Haven](https://polyhaven.com) (CC0), loaded from its CDN.
 - Record grooves, label paper, strobe dots and knurling are generated in code.
 - Lyrics: [LRCLIB](https://lrclib.net). Previews: iTunes Search API.
