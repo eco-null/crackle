@@ -223,7 +223,47 @@ const ADD_LIGHT = { blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, b
 const halton = (i, b) => { let f = 1, r = 0; while (i > 0) { f /= b; r += f * (i % b); i = Math.floor(i / b); } return r; };
 const QUAD_VS = 'varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }';
 
-const quad = (uniforms, fragmentShader) => new FullScreenQuad(new THREE.ShaderMaterial({ uniforms, vertexShader: QUAD_VS, fragmentShader, depthTest: false, depthWrite: false }));
+const quad = (uniforms, fragmentShader, vertexShader = QUAD_VS) => new FullScreenQuad(new THREE.ShaderMaterial({ uniforms, vertexShader, fragmentShader, depthTest: false, depthWrite: false }));
+
+// Lays a picture over what a target holds, `part` of it: 1 replaces it. Repeated, one fades into the other in place, from wherever it is.
+const over = quad({ t: { value: null } }, 'uniform sampler2D t; varying vec2 vUv; void main() { gl_FragColor = texture2D(t, vUv); }');
+Object.assign(over.material, { blending: THREE.CustomBlending, blendSrc: THREE.ConstantAlphaFactor, blendDst: THREE.OneMinusConstantAlphaFactor });
+function layOver(renderer, picture, target, part) {
+  const was = renderer.getRenderTarget(), auto = renderer.autoClear;
+  over.material.uniforms.t.value = picture; over.material.blendAlpha = part;
+  renderer.setRenderTarget(target); renderer.autoClear = part >= 1; over.render(renderer);
+  renderer.autoClear = auto; renderer.setRenderTarget(was);
+}
+
+// What a surface reflects of the room, prefiltered (three's cube-in-a-texture). Exchanged for another it would change every shine on the
+// deck within one frame, while the photo behind it fades and the lamps ease over. So the materials keep one picture for good, and a new one
+// comes up in it: a mix of two such pictures is just what a mix of the two rooms would look like.
+class Reflected {
+  constructor() { this.rt = null; this.t = this.T = 1; this.next = null; }
+  get texture() { return this.rt.texture; }
+  // done: called when the picture is no longer needed
+  show(renderer, picture, T, done) {
+    const { width, height } = picture.image;
+    this.done?.();
+    if (!this.rt) {
+      this.rt = new THREE.WebGLRenderTarget(width, height, { type: THREE.HalfFloatType, depthBuffer: false });
+      this.rt.texture.mapping = THREE.CubeUVReflectionMapping; T = 0;
+    }
+    Object.assign(this, { next: picture, done, t: 0, T });
+    if (!T) this.step(renderer, 1);
+  }
+  // returns how much of the way it went, 0 when it stands
+  step(renderer, dt) {
+    if (!this.next) return 0;
+    const from = (1 - this.t) ** 3;
+    this.t = this.T ? Math.min(1, this.t + dt / this.T) : 1;
+    const left = (1 - this.t) ** 3;
+    layOver(renderer, this.next, this.rt, 1 - left / from);
+    if (this.t >= 1) { this.next = null; this.done?.(); this.done = null; }
+    return from - left;
+  }
+}
+const ROOM_FADE = 1.4, LOOK_FADE = .5;                     // seconds: with the photo behind the deck (see .room-layer), and after a change of its own
 
 // The scene's last step, to sRGB. Its materials tone-map themselves (see finished()), so the
 // multisampled edges average finished colours instead of raw light: a bright highlight beside black does
@@ -235,11 +275,12 @@ const quad = (uniforms, fragmentShader) => new FullScreenQuad(new THREE.ShaderMa
 // any close-up photograph. Samples in a spiral, each counted only as far as its own blur reaches, and one from
 // behind never over something sharper in front (after Gustafsson).
 const OutputShader = {
-  uniforms: { tDiffuse: { value: null }, tAO: { value: null }, tDepth: { value: null }, lens: { value: new THREE.Vector4() }, texel: { value: new THREE.Vector2(1, 1) } },
-  vertexShader: QUAD_VS,
+  uniforms: { tDiffuse: { value: null }, tAO: { value: null }, tDepth: { value: null }, aoTo: { value: new THREE.Matrix3() }, lens: { value: new THREE.Vector4() }, texel: { value: new THREE.Vector2(1, 1) } },
+  // vThen: where this point was when the occlusion and its depth were taken, see Taken
+  vertexShader: 'uniform mat3 aoTo; varying vec2 vUv; varying vec3 vThen; void main() { vUv = uv; vThen = aoTo * vec3(uv, 1.); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }',
   fragmentShader: `uniform sampler2D tDiffuse, tAO, tDepth; varying vec2 vUv;
     uniform vec4 lens;            // near, far, distance in focus (cm), blur in pixels at twice that distance or at infinity
-    uniform vec2 texel;
+    uniform vec2 texel; varying vec3 vThen; vec2 then;
     float depthAt(vec2 at) { return lens.x * lens.y / (lens.y - textureLod(tDepth, at, 0.).r * (lens.y - lens.x)); }
     float blurAt(float z) { return min(max(0., abs(1. - lens.z / z) - .035) * lens.w, lens.w * .34); }
     vec4 focused() {
@@ -247,29 +288,30 @@ const OutputShader = {
       if (lens.w <= 0.) return c;
       // the depth is half as fine as the picture: along an edge the nearer of two belongs to it
       vec2 e = texel * 1.4;
-      float z = min(min(depthAt(vUv + e), depthAt(vUv - e)), min(depthAt(vUv + vec2(e.x, -e.y)), depthAt(vUv + vec2(-e.x, e.y))));
+      float z = min(min(depthAt(then + e), depthAt(then - e)), min(depthAt(then + vec2(e.x, -e.y)), depthAt(then + vec2(-e.x, e.y))));
       float own = blurAt(z), total = 1., reach = own;
       // spend the samples where there is blur to draw: as far as this point or one nearby is out of focus
-      for (int i = 0; i < 6; i++) { float a = float(i) * 1.0471976; reach = max(reach, blurAt(depthAt(vUv + vec2(cos(a), sin(a)) * texel * lens.w * .2))); }
+      for (int i = 0; i < 6; i++) { float a = float(i) * 1.0471976; reach = max(reach, blurAt(depthAt(then + vec2(cos(a), sin(a)) * texel * lens.w * .2))); }
       if (reach < .7) return c;
       reach = min(reach + .5, lens.w * .34);
       float turn = 6.2831853 * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(.06711056, .00583715))));   // no two pixels alike, or thin lines split into copies
       for (int i = 1; i <= 36; i++) {
         float r = sqrt(float(i) / 36.) * reach, a = float(i) * 2.3999632 + turn;
-        vec2 at = vUv + vec2(cos(a), sin(a)) * r * texel;
-        float zs = depthAt(at), b = blurAt(zs);
+        vec2 off = vec2(cos(a), sin(a)) * r * texel;
+        float zs = depthAt(then + off), b = blurAt(zs);
         if (zs > z) b = min(b, own * 2.);
-        c += mix(c / total, textureLod(tDiffuse, at, 0.), smoothstep(r - .6, r + .6, b));
+        c += mix(c / total, textureLod(tDiffuse, vUv + off, 0.), smoothstep(r - .6, r + .6, b));
         total += 1.;
       }
       return c / total;
     }
     void main() {
+      then = vThen.xy / vThen.z;
       vec4 c = focused();
       vec3 rgb = clamp(c.rgb / max(c.a, 1e-4), 0., 1.);
       // light bounces about in a corner and takes on the colour of its walls, so a corner in oak is brown, not grey
       // (after Jimenez); what shines by itself, or mirrors a lamp, is not darkened
-      float ao = mix(texture2D(tAO, vUv).r, 1., smoothstep(.8, 1., max(rgb.r, max(rgb.g, rgb.b))));
+      float ao = mix(texture2D(tAO, then).r, 1., smoothstep(.8, 1., max(rgb.r, max(rgb.g, rgb.b))));
       rgb *= max(vec3(ao), ((ao * (2.0404 * rgb - .3324) + (.6417 - 4.7951 * rgb)) * ao + (2.7552 * rgb + .6903)) * ao);
       rgb = mix(rgb * 12.92, 1.055 * pow(rgb, vec3(1. / 2.4)) - .055, step(.0031308, rgb));
       rgb += (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(.06711056, .00583715)))) - .5) / 255.;
@@ -334,22 +376,66 @@ THREE.ShaderChunk.tonemapping_fragment += `
 #endif
 `;
 
+// The reflections and the occlusion are pictures of the whole deck, too dear for every frame, so each is kept until it no longer
+// fits. Meanwhile the camera glides on: a picture left where it was on screen stands still there and then jumps. So it is laid
+// where it belongs now. A point of the screen is followed to a plane of the deck (y), and from there to where the camera saw that
+// point when the picture was taken. What lies in the plane is then exactly right, and what stands above it slides by a small part of
+// the camera's move. off() says by how many pixels, with the parts that have moved since, and that alone decides when it is taken again.
+// shows: points of what it shows, as the eye sees them (in a mirror: below its plane).
+const SCREEN = new THREE.Matrix4().set(.5, 0, 0, .5, 0, .5, 0, .5, 0, 0, 1, 0, 0, 0, 0, 1);      // from three's -1..1 to 0..1 across the picture
+class Taken {
+  static now = new THREE.Matrix3(); static a = new THREE.Vector3(); static b = new THREE.Vector3();
+  constructor(y, shows) {
+    this.y = y; this.shows = shows.map((p) => new THREE.Vector3(...p));
+    this.to = new THREE.Matrix3(); this.plane = new THREE.Matrix3(); this.eye = new THREE.Matrix4(); this.state = null;
+  }
+  // where a camera puts the points (x, z) of the plane
+  through(eye, m) {
+    const e = eye.elements, y = this.y;
+    return m.set(e[0], e[8], y * e[4] + e[12], e[1], e[9], y * e[5] + e[13], e[3], e[11], y * e[7] + e[15]);
+  }
+  take(eye, state) { this.eye.copy(eye); this.through(eye, this.plane); this.state = state; }
+  forget() { this.state = null; }
+  lay(eye) { this.to.copy(this.plane).multiply(this.through(eye, Taken.now).invert()); }
+  // (after lay) eye: the camera's matrix onto the screen, 0..1; w, h: the picture on screen, in pixels
+  off(eye, { px, moved, lit }, w, h) {
+    const was = this.state, a = Taken.a, b = Taken.b;
+    if (!was) return Infinity;
+    let far = Math.abs(Math.log(px / was.px)) * 10;                                      // drawn for another size
+    for (let i = 0; i < moved.length; i++) far = Math.max(far, Math.abs(moved[i] - was.moved[i]) * px);
+    for (let i = 0; i < lit.length; i++) far = Math.max(far, Math.abs(lit[i] - was.lit[i]) * 6);
+    const slid = (from, to) => { from.z = 1; from.applyMatrix3(this.to); return Math.hypot((from.x / from.z - to.x) * w, (from.y / from.z - to.y) * h); };
+    for (const p of this.shows) {
+      a.copy(p).applyMatrix4(eye);
+      if (Math.abs(a.x - .5) < .55 && Math.abs(a.y - .5) < .55) far = Math.max(far, slid(a, b.copy(p).applyMatrix4(this.eye)));
+    }
+    // past its edge there is nothing to lay but its last row: of little weight, a dozen pixels of it do not show
+    for (let i = 0; i < 4; i++) {
+      a.set(i & 1, i >> 1, 1).applyMatrix3(this.to); a.x /= a.z; a.y /= a.z;
+      far = Math.max(far, .03 * Math.max(-a.x * w, (a.x - 1) * w, -a.y * h, (a.y - 1) * h));
+    }
+    return far;
+  }
+}
+
 // What a polished surface shows of the things standing on it: the scene from the camera's mirror image below the plane
 // y, at half size, with a mip chain to blur it by the surface's roughness. A point of the plane then finds its
-// reflection at its own place on screen, left and right swapped. Drawn again only when the view or a part moves,
-// like the occlusion. Objects take part by layer.
-class Mirror {
-  constructor(y, layer) {
-    this.y = y;
+// reflection at its own place on screen, left and right swapped. Objects take part by layer.
+// deep: how far below the surface its image is laid between two pictures. A thing that stands h high is seen h below, and moves as if it
+// were there: laid on the surface itself, it would lag behind the camera and catch up with every new picture.
+class Mirror extends Taken {
+  constructor(y, layer, deep, shows) {
+    super(y - deep, shows.map(([x, up, z]) => [x, y - up, z]));
+    this.top = y;
     this.cam = new THREE.PerspectiveCamera();
     this.cam.layers.set(layer);
     this.rt = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter });
     finished(this.rt);
-    this.u = { uMirror: { value: this.rt.texture }, uMirrorPx: { value: new THREE.Vector2(1, 1) }, uMirrorOn: { value: 0 } };
+    this.u = { uMirror: { value: this.rt.texture }, uMirrorPx: { value: new THREE.Vector2(1, 1) }, uMirrorTo: { value: this.to }, uMirrorOn: { value: 0 } };
   }
-  setSize(w, h) { this.rt.setSize(Math.max(1, w >> 1), Math.max(1, h >> 1)); this.u.uMirrorPx.value.set(1 / w, 1 / h); }
+  setSize(w, h) { this.rt.setSize(Math.max(1, w >> 1), Math.max(1, h >> 1)); this.u.uMirrorPx.value.set(1 / w, 1 / h); this.forget(); }
   render(renderer, scene, camera, target) {
-    const flip = (v) => v.setY(2 * this.y - v.y), c = this.cam, shadows = renderer.shadowMap, { autoUpdate } = shadows;
+    const flip = (v) => v.setY(2 * this.top - v.y), c = this.cam, shadows = renderer.shadowMap, { autoUpdate } = shadows;
     flip(c.position.copy(camera.position));
     c.up.set(0, 1, 0).applyQuaternion(camera.quaternion); c.up.y *= -1;
     c.lookAt(flip(target.clone()));
@@ -361,12 +447,12 @@ class Mirror {
     shadows.autoUpdate = false;                       // the maps belong to the real camera and all its layers
     renderer.setRenderTarget(this.rt); renderer.render(scene, c); renderer.setRenderTarget(was);
     shadows.autoUpdate = autoUpdate;
-    this.u.uMirrorOn.value = 1;
   }
 }
 const MIRROR_GLSL = `
-  uniform sampler2D uMirror; uniform vec2 uMirrorPx; uniform float uMirrorOn;
-  vec4 mirrored(vec2 px, float blur) { px *= uMirrorPx; return textureLod(uMirror, vec2(1. - px.x, px.y), blur) * uMirrorOn; }`;
+  uniform sampler2D uMirror; uniform vec2 uMirrorPx; uniform mat3 uMirrorTo; uniform float uMirrorOn;        // uMirrorOn: how bright, next to when it was taken
+  vec2 mirrorAt() { vec3 at = uMirrorTo * vec3(gl_FragCoord.xy * uMirrorPx, 1.); return vec2(1. - at.x / at.z, at.y / at.z); }
+  vec4 mirrored(vec2 at, vec2 px, float blur) { vec4 c = textureLod(uMirror, at + px * vec2(-uMirrorPx.x, uMirrorPx.y), blur); return uMirrorOn > 0. ? vec4(c.rgb * uMirrorOn, c.a) : vec4(0.); }        // px: so many pixels beside it`;
 
 // ---------- geometry constants (cm) ----------
 const PL = { w: 45, d: 35, h: 5.6, y0: 1.4 };            // plinth
@@ -582,8 +668,6 @@ class TableShade {
     Object.assign(this.rays.material, { blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor });
     this.share = quad({ t: { value: this.sum.texture }, open: { value: this.open.texture } }, `uniform sampler2D t, open; varying vec2 vUv;
       void main() { vec3 all = texture2D(open, vec2(.5)).rgb; vec4 c = texture2D(t, vUv); vec3 left = c.rgb / max(all, 1e-4); gl_FragColor = vec4(mix(vec3(dot(left, vec3(.2126, .7152, .0722))), left, .35), min(1., c.a)); }`);          // the eye takes most of a shadow's tint away
-    this.blend = quad({ t: { value: this.next.texture } }, 'uniform sampler2D t; varying vec2 vUv; void main() { gl_FragColor = texture2D(t, vUv); }');
-    Object.assign(this.blend.material, { blending: THREE.CustomBlending, blendSrc: THREE.ConstantAlphaFactor, blendDst: THREE.OneMinusConstantAlphaFactor });
   }
   // sky: the room as the deck reflects it; side: the body's colour; key: where the main light stands, wide: its size, as a tangent
   start(sky, side, key, wide) { this.sky = sky; this.side = side.clone(); this.key = new THREE.Vector4(...key.clone().normalize().toArray(), wide); this.left = SLICES; this.fade = 0; }
@@ -607,7 +691,7 @@ class TableShade {
       renderer.readRenderTargetPixelsAsync(this.open, 0, 0, 1, 1, px).then(() => { this.bright = [.2126, .7152, .0722].reduce((sum, k, i) => sum + k * THREE.DataUtils.fromHalfFloat(px[i]), 0) || .5; }).catch(() => { /* the last room's stays */ });
     }
     let changed = false;
-    if (this.fade) { this.blend.material.blendAlpha = 1 / this.fade--; draw(this.blend, this.rt, this.empty); this.empty = false; changed = true; }
+    if (this.fade) { layOver(renderer, this.next.texture, this.rt, 1 / this.fade--); this.empty = false; changed = true; }
     renderer.autoClear = auto; renderer.setRenderTarget(was);
     return changed;
   }
@@ -1772,13 +1856,15 @@ export class Turntable {
     // ambient occlusion is a soft, low-frequency term: its normal pass, sampling and denoise run at half
     // resolution and are upsampled in the blend. A quarter of the pixels, the same look.
     const aoSize = this.ao.setSize.bind(this.ao);
-    this.ao.setSize = (w, h) => aoSize(Math.max(1, Math.round(w / 2)), Math.max(1, Math.round(h / 2)));
+    this.ao.setSize = (w, h) => { aoSize(Math.max(1, Math.round(w / 2)), Math.max(1, Math.round(h / 2))); this.aoShot.forget(); };
     const hide = this.ao.overrideVisibility.bind(this.ao);
     // see-through helpers (shadow quads, the lamp beam) must not enter the AO depth/normal pass, or it
     // treats them as solid surfaces and greys out their whole rectangle
     this.ao.overrideVisibility = () => { hide(); for (const o of [...this.noAO, ...this.halos]) o.visible = false; };
-    this.cacheAO();
-    this.output = quad(OutputShader.uniforms, OutputShader.fragmentShader);
+    // The occlusion, and with it the depth the lens needs, is laid on the record: halfway between the deck's top and the arm.
+    this.aoShot = new Taken(REC_TOP, [[-19, TOP, 13], [19, TOP, 13], [PIV.x, ARM_Y + 1, PIV.z], [-19.6, TOP + 6.5, 9.6], [2, REC_TOP + 1.2, 9], [-PL.w / 2, 0, PL.d / 2], [PL.w / 2, 0, PL.d / 2]]);
+    this.ao.output = GTAOPass.OUTPUT.Off;
+    this.output = quad(OutputShader.uniforms, OutputShader.fragmentShader, OutputShader.vertexShader);
     this.accum = new Accumulator();
     this.sharpen = quad(SharpenShader.uniforms, SharpenShader.fragmentShader);
     this.copy = quad({ tDiffuse: { value: null } }, 'uniform sampler2D tDiffuse; varying vec2 vUv; void main() { gl_FragColor = texture2D(tDiffuse, vUv); }');
@@ -1788,7 +1874,8 @@ export class Turntable {
     const flat = (r, g, b) => dataTex(1, 1, new Uint8Array([r, g, b, 255]));
     this.WHITE = flat(255, 255, 255); this.FLAT = flat(128, 128, 255);
 
-    this.mirrors = [new Mirror(TOP, 1), new Mirror(REC_TOP, 2)];      // the plinth's and the record's
+    // the plinth's mirror and the record's, and what each shows, how high above it: the lamp's head, the arm's bearing, its rest, the dial's foot; the lamp, the tube, the headshell, the spindle's foot
+    this.mirrors = [new Mirror(TOP, 1, 1.6, [[-19.6, 6.5, 9.6], [PIV.x, 5.5, PIV.z], [13, 3, 9], [19.8, 0, 10]]), new Mirror(REC_TOP, 2, 1.2, [[-19.6, 4, 9.6], [8, 1.8, -2], [2, 1.2, 9], [C.x, 0, 0]])];
     this.shade = new SkyShade(); this.tableShade = new TableShade();
     this.buildLights();
     const t0 = performance.now();
@@ -1902,6 +1989,7 @@ export class Turntable {
   // after a lost graphics context, which takes everything that was rendered with it.
   buildEnvironments() {
     this.pmrem = new THREE.PMREMGenerator(this.renderer);
+    this.around = new Reflected(); this.probes = null;
     this.buildStudio();
     this.useEnvironment(this.studio);
   }
@@ -1919,9 +2007,19 @@ export class Turntable {
   }
 
   useEnvironment({ target, sky }) {
-    this.scene.environment = target.texture;
+    this.around.show(this.renderer, target.texture, this.fadeTime(ROOM_FADE));
+    this.scene.environment = this.around.texture;
     this.sky = sky; this.tableDirty = true;
     this.probeSoon(0);
+  }
+
+  // nothing fades before the first picture is seen, or for who asked for less motion
+  fadeTime(s) { return this.ready && !reduceMotion.matches ? s : 0; }
+  fadeReflections(dt) {
+    let part = 0;
+    for (const p of [this.around, ...(this.probes || [])]) part = Math.max(part, p.step(this.renderer, dt));
+    this.fading = part > 0;
+    this.shone = (this.shone || 0) + part;
   }
 
   // every reflection again, after a lost context
@@ -1959,16 +2057,17 @@ export class Turntable {
     put(new THREE.CylinderGeometry(PLATTER.r, PLATTER.r, PLATTER.h, 64, 1, true), { color: metal }, lit.clone().multiplyScalar(.6), PLATTER.y + PLATTER.h / 2, C.x, C.z);
     put(flatDisc(REC.r), { map: this.recMat.map?.image ? this.recMat.map : null, color: this.recMat.color }, lit.clone().addScalar(.02), REC_TOP, C.x, C.z);
     put(flatDisc(REC.label), { map: this.labelMat.map, color: '#ffffff' }, lit, REC_TOP + .05, C.x, C.z);
-    const old = this.probes;
-    this.probes = [[2, REC_TOP + 1.9, 1.5], [17.4, TOP + 1.6, 7], [PIV.x, TOP + 3.4, PIV.z + 1.5]].map(([x, y, z]) => {
+    const first = !this.probes, room = this.around;
+    if (first) this.probes = [0, 1, 2].map(() => new Reflected());
+    [[2, REC_TOP + 1.9, 1.5], [17.4, TOP + 1.6, 7], [PIV.x, TOP + 3.4, PIV.z + 1.5]].forEach(([x, y, z], i) => {
       scene.position.set(-x, -y, -z); dome.position.set(x, y, z);
-      return this.pmrem.fromScene(scene, 0, .1, 1000);
+      const made = this.pmrem.fromScene(scene, 0, .1, 1000);
+      this.probes[i].show(this.renderer, made.texture, this.fadeTime(Math.max(LOOK_FADE, room.next ? room.T * (1 - room.t) : 0)), () => made.dispose());        // together with the room's own
     });
     for (const m of all) { m.geometry.dispose(); m.material.dispose(); }
     const { arm, base } = this.metalSets;
     for (const m of this.metalMats) m.envMap = this.probes[arm.includes(m) ? 0 : base.includes(m) ? 2 : 1].texture;
-    if (!old) this.fresh = true;
-    old?.forEach((t) => t.dispose());
+    if (first) this.fresh = true;
     this.touch();
   }
 
@@ -1976,11 +2075,12 @@ export class Turntable {
   // had been rendered (reflections, occlusion, the still picture) has to be drawn again.
   restore() {
     this.roomEnvs.clear();
-    this.probes = null; this.studio = null;
+    this.studio = null;
     this.gpuTimer = new GpuTimer(this.renderer.getContext());
     this.buildEnvironments();
     this.relight();
-    this.aoDirty = true; this.accum.reset(); this.picture0 = null;
+    for (const p of [this.aoShot, ...this.mirrors, this.tableMirror]) p.forget();
+    this.accum.reset(); this.picture0 = null;
     this.tableShade.empty = true;
     this.touch();
     this.born = performance.now();
@@ -1999,8 +2099,8 @@ export class Turntable {
     const name = this.quality === 'auto' ? this.tierAuto : this.quality, T = TIERS[name];
     this.tier = name; this.T = T;
     if (this.sceneRT.samples !== T.msaa) { this.sceneRT.samples = T.msaa; this.sceneRT.dispose(); }
-    this.ao.enabled = T.ao; this.aoDirty = true;
-    if (!T.ao) for (const m of [...this.mirrors, this.tableMirror]) m.u.uMirrorOn.value = 0;
+    this.ao.enabled = T.ao;
+    for (const p of [this.aoShot, ...this.mirrors, this.tableMirror]) p.forget();
     for (const [light, size] of [[this.key, T.key], [this.lampLight, T.lamp], [this.sun, T.sun]]) {
       if (light.shadow.mapSize.x === size) continue;
       light.shadow.mapSize.set(size, size);
@@ -2113,13 +2213,10 @@ export class Turntable {
     }
   }
 
-  // Ambient occlusion only changes when the camera or a part of the deck moves: the spinning platter is
-  // round and the arm tracks slowly. Its map is kept until then, and the output step reads it.
-  cacheAO() {
-    const ao = this.ao, full = ao.render.bind(ao), size = ao.setSize.bind(ao);
-    ao.output = GTAOPass.OUTPUT.Off;
-    ao.render = (...args) => { if (this.aoDirty) { this.aoDirty = false; this.stats.ao++; full(...args); } };
-    ao.setSize = (w, h) => { size(w, h); this.aoDirty = true; };
+  // how many drawn pixels a centimetre of the deck takes
+  pxPerCm() {
+    const cam = this.camera, dist = cam.position.distanceTo(this.camTarget || cam.position);
+    return this.renderer.domElement.height / (2 * Math.max(1, dist) * Math.tan(cam.fov * Math.PI / 360));
   }
 
   // How far the picture moved since `from`, in drawn pixels: the camera's position and aim, and the
@@ -2129,28 +2226,39 @@ export class Turntable {
     if (!from) return Infinity;
     const cam = this.camera, e = cam.matrixWorld.elements, v = this.viewFrame, pr = this.renderer.getPixelRatio();
     const dist = cam.position.distanceTo(this.camTarget || cam.position);
-    const pxPerCm = this.renderer.domElement.height / (2 * Math.max(1, dist) * Math.tan(cam.fov * Math.PI / 360));
     const dp = Math.hypot(e[12] - from[0], e[13] - from[1], e[14] - from[2]);
     const dd = Math.hypot(e[8] - from[3], e[9] - from[4], e[10] - from[5]) * dist;
     const frame = (Math.hypot(v[0] - from[6], v[1] - from[7]) + Math.abs(v[2] - from[8]) + Math.abs(v[3] - from[9])) * pr;
-    return (dp + dd) * pxPerCm + frame + Math.abs(Math.log(cam.fov / from[10])) * v[3] * .5 * pr;
+    return (dp + dd) * this.pxPerCm() + frame + Math.abs(Math.log(cam.fov / from[10])) * v[3] * .5 * pr;
   }
   viewSig() { const e = this.camera.matrixWorld.elements, v = this.viewFrame; return [e[12], e[13], e[14], e[8], e[9], e[10], v[0], v[1], v[2], v[3], this.camera.fov]; }
 
-  // AO is redrawn for real moves at once, for the slow ones (drift, arm tracking) a few times a second
-  aoCheck() {
-    if (!this.T.ao || this.aoDirty) return;
-    const parts = [this.armAngle, this.lift * 20, this.lidOpen * 30, this.recordGroup.position.y * 4, this.lampUp * 20,
-      this.knob.rotation.y * 4, (this.fader?.position.z ?? 0) * 2, (this.selector?.rotation.y ?? 0) * 4, this.pressing ? 1 : 0, this.shadowEpoch || 0];
-    const last = this.aoSig, now = performance.now();
-    const dp = last ? Math.max(...parts.map((v, i) => Math.abs(v - last.parts[i]))) : Infinity;
-    const dv = this.viewShift(last?.view);
-    const big = dp > .3 || dv > 2, small = dp > .12 || dv > .5;
-    // (a small step can wait for a frame in which nothing else is redrawn)
-    if (big || (small && now - (this.aoAt || 0) > 250 && !this.key.shadow.needsUpdate && !this.shadeDirty)) {
-      this.aoDirty = true; this.aoAt = now;
-      this.aoSig = { parts, view: this.viewSig() };
+  // Lays the reflections and the occlusion where the camera (eye: its matrix onto the screen) sees them now, and returns those that no longer
+  // fit, the worst first, each with what it is to be remembered by (see Taken). The turning platter does not count, it is round, nor does a
+  // step that shows only as a part of a pixel. Each is a good part of a frame and several at once make a late one, so they are taken one
+  // at a time; together only when things move so fast that waiting would show.
+  // moved: where each part stands, in centimetres at its far end; lit: what lights the picture, in shares.
+  outdated(eye) {
+    const { width: w, height: h } = this.sceneRT, fine = this.T.dof, L = this.rig, at = this.key.position, rec = this.recordGroup.position, aim = this.lampAim || rec;
+    const yaw = this.armYaw.rotation.y, pitch = this.armPitch.rotation.z, all = [rec.y, this.lampUp * 5.3, aim.x * .1, aim.z * .1, (this.shadowed || 0) * 1e3];          // touch(): as if something had moved ten metres, once its shadows are drawn, which the mirrors show
+    const stands = [...all, yaw * 7, pitch * 7, this.lift * .4, this.lidOpen, this.knob.rotation.y * 1.2, this.fader?.position.z ?? 0, (this.selector?.rotation.y ?? 0) * 1.4, this.pressing ? this.pressing.cap.position.y - this.pressing.cap.userData.rest : 0];
+    const hangs = [...all, yaw * ARM_L, pitch * ARM_L];
+    const lit = [L.keyI / 3, L.boxI / 5, L.sunI / 3, L.env, L.key.r, L.key.g, L.key.b, at.x / 60, at.y / 60, at.z / 60, this.lampLevel || 0, this.strobeLevel || 0, this.strobeU.uSmear.value, this.ledsNow || 0, this.shone || 0];
+    const [body, record] = this.mirrors, px = this.pxPerCm(), glow = this.glow || 1, due = [];
+    const look = (p, slack, moved, lit) => {
+      const now = { px, moved, lit, glow };
+      p.lay(eye);
+      const off = p.off(eye, now, w, h) / slack;
+      if (!(off <= 1)) due.push({ p, now, off });
+    };
+    look(this.aoShot, fine ? .6 : 1, [...stands, ...hangs, this.lidOpen * 20], []);
+    if (this.stats.drawn > 1) {
+      look(body, fine ? .2 : .25, stands, lit); look(record, fine ? .3 : .4, hangs, lit);          // the grooves blur theirs
+      if (this.away > 0 || (this.ground.visible && this.prime)) look(this.tableMirror, fine ? .6 : 1, stands, lit);        // never a sharp one
     }
+    due.sort((a, b) => b.off - a.off);
+    const full = this.key.shadow.needsUpdate || this.shadeDirty;                                                              // something else is drawn in this frame already
+    return due.filter(({ off }, i) => off === Infinity || (off > 2 ? fine || !this.awayAnim || i < 3 : !i && !full));
   }
 
   // Light the deck like the room behind it. room: { id, img (url or null), light }. The photo is read
@@ -2252,6 +2360,7 @@ export class Turntable {
     // fire never burns steady: three slow, incommensurate waves, a few percent deep
     const ts = performance.now() / 1000;
     const fl = 1 + r.flicker * (.05 * Math.sin(ts * 7.3) + .035 * Math.sin(ts * 12.9 + 1.7) + .03 * Math.sin(ts * 2.3 + .4));
+    this.glow = fl;
     this.key.color.copy(r.key); this.key.intensity = r.keyI * fl; this.key.position.lerpVectors(r.keyNear, r.keyPos, this.away || 0);
     const at = this.key.position; this.floorShadow.position.x = -4.4 * at.x / at.y; this.floorShadow.position.z = -2.6 * at.z / at.y;   // away from the light
     this.sun.color.copy(r.sun); this.sun.intensity = r.sunI; this.sun.position.copy(r.sunPos);
@@ -2358,12 +2467,12 @@ export class Turntable {
             radiance *= 1. + .4 * metalnessFactor;                                              // the light tier: its lines do not reach as far for light
           #endif
           radiance = mix(radiance, radiance / (1. + .45 * max(radiance.r, max(radiance.g, radiance.b))), metalnessFactor);
-          vec4 onTop;
+          vec4 onTop; vec2 seenAt = mirrorAt();
           #ifdef USE_CLEARCOAT                                                                   // the light tier goes without
-            onTop = mirrored(gl_FragCoord.xy + (geometryClearcoatNormal - nonPerturbedNormal).xy * 420., .6 + 9. * material.clearcoatRoughness) * level;
+            onTop = mirrored(seenAt, (geometryClearcoatNormal - nonPerturbedNormal).xy * 420., .6 + 9. * material.clearcoatRoughness) * level;
             clearcoatRadiance = clearcoatRadiance * (1. - onTop.a) + onTop.rgb;
           #endif
-          onTop = mirrored(gl_FragCoord.xy, 4.) * level * metalnessFactor * .7;                 // brushed metal: a broad, soft one
+          onTop = mirrored(seenAt, vec2(0.), 4.) * level * metalnessFactor * .7;                 // brushed metal: a broad, soft one
           radiance = radiance * (1. - onTop.a) + onTop.rgb;`);
     };
     this.plinth = add(new THREE.Mesh(veneerUV(new RoundedBoxGeometry(PL.w, PL.h, PL.d, 5, EDGE), PL.w, PL.h, PL.d, EDGE), this.bodyMat));
@@ -2451,9 +2560,9 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
           vec2 across = vec2(dFdx(discR), dFdy(discR));
           if (uMirrorOn > 0.) {
           across *= (.012 * groove.g + .001) / max(dot(across, across), 1e-9);
-          vec4 above = vec4(0.);
+          vec4 above = vec4(0.); vec2 seenAt = mirrorAt();
           float gap = max(1.2, log2(max(1., length(across) / 2.)) + .4);                    // each sample as wide as the step to the next
-          for (int i = -2; i <= 2; i++) above += mirrored(gl_FragCoord.xy + across * float(i) / 2., gap) * (3. - abs(float(i))) / 9.;
+          for (int i = -2; i <= 2; i++) above += mirrored(seenAt, across * float(i) / 2., gap) * (3. - abs(float(i))) / 9.;
           radiance = radiance * (1. - above.a) + above.rgb;
           #ifdef USE_CLEARCOAT
             clearcoatRadiance = clearcoatRadiance * (1. - above.a) + above.rgb;
@@ -3081,7 +3190,7 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
   // Both lie level under the camera, whichever way the deck is turned on them.
   buildTable() {
     const g = this.ground = new THREE.Group(); g.visible = false; this.scene.add(g);
-    const mirror = this.tableMirror = new Mirror(0, 3);
+    const mirror = this.tableMirror = new Mirror(0, 3, 3, [[-PL.w / 2, TOP, PL.d / 2], [PL.w / 2, TOP, PL.d / 2], [PL.w / 2, TOP, -PL.d / 2], [C.x - PLATTER.r, REC_TOP, 0]]);
     this.tableU = { uGloss: { value: 0 }, uShown: { value: 0 }, uReach: { value: 0 }, uWash: { value: 0 }, uTint: { value: new THREE.Color('#ffffff') }, uGrain: { value: this.WHITE }, uGrainBy: { value: 0 }, uSunny: { value: 0 }, uKeyLit: { value: new THREE.Color(0) }, uSkyLit: { value: new THREE.Color(1, 1, 1) }, uSheen: { value: .7 }, uBoards: { value: 0 } };
     const shared = `#include <common>${MIRROR_GLSL}
       uniform sampler2D uGrain; uniform float uGloss, uShown, uReach, uWash, uGrainBy, uSheen, uSunny; uniform vec3 uTint, uKeyLit, uSkyLit;
@@ -3092,7 +3201,7 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
       vec4 inPolish(vec2 at, float facing) {
         vec2 q = abs(at) - vec2(${PL.w / 2}, ${PL.d / 2}); float s = max(0., max(q.x, q.y));
         float lod = (1. - uGloss) * 4.6 + s * .16 * (1.3 - uGloss);
-        return mirrored(gl_FragCoord.xy, lod) * uGloss * (.1 + .9 * pow(1. - facing, 2.6)) * (1. - smoothstep(14., 42., s));
+        return mirrored(mirrorAt(), vec2(0.), lod) * uGloss * (.1 + .9 * pow(1. - facing, 2.6)) * (1. - smoothstep(14., 42., s));
       }`;
     const top = this.tableMat = new THREE.MeshPhysicalMaterial({ map: this.WHITE, normalMap: this.FLAT, normalScale: new THREE.Vector2(.4, .4), roughnessMap: this.WHITE, clearcoat: this.T.full ? .1 : 0, transparent: true });     // coated from the start: one shader for every table
     top.defines.THE_TABLE = '';
@@ -3593,6 +3702,7 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
     this.held = 0;
     this.step(step);
     if (this.probeAt && now >= this.probeAt) this.renderProbes();
+    this.fadeReflections(step);
     const programs = this.renderer.info.programs?.length || 0;
     if (programs !== this.programs) { this.programs = programs; this.settle(1500); }   // a shader just compiled
     // Still, fully accumulated and the drift has not moved the view half a pixel: the frame on screen is
@@ -3679,24 +3789,25 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
     }
     this.camera.updateMatrixWorld();
     this.restView = this.viewSig();
-    this.aoCheck();
     const r = this.renderer, cam = this.camera, out = this.output.material.uniforms, sharp = this.sharpenAmount > .02;
     r.info.reset();
     if (this.shadeDirty) { this.shadeDirty = false; this.shade.render(r, this.scene); }
     if (this.tableDirty && this.sky) { this.tableDirty = false; this.tableShade.start(this.sky, this.bodyTone, this.rigTarget.keyPos, this.rigTarget.wide); }
     if (this.tableShade.step(r)) this.accum.reset();
-    if (this.aoDirty && T.ao && this.stats.drawn > 1) {
-      let due = this.away > 0 || (this.ground.visible && this.prime) ? [...this.mirrors, this.tableMirror] : this.mirrors;
-      // each is the whole deck once more. On the way into the room a small GPU gets one a frame, in turn: nobody sees a reflection lag there
-      if (this.awayAnim && !T.dof) due = [due[(this.mirrorTurn = (this.mirrorTurn || 0) + 1) % due.length]];
-      for (const m of due) m.render(r, this.scene, cam, this.camTarget);
+    const eye = (this.eye ||= new THREE.Matrix4()).multiplyMatrices(SCREEN, cam.projectionMatrix).multiply(cam.matrixWorldInverse);
+    const due = T.ao ? this.outdated(eye) : [], ao = due.find(({ p }) => p === this.aoShot);
+    for (const { p, now } of due) {
+      if (p !== this.aoShot) p.render(r, this.scene, cam, this.camTarget);
+      p.take(eye, now); p.lay(eye);
     }
+    for (const m of [...this.mirrors, this.tableMirror]) m.u.uMirrorOn.value = T.ao && m.state ? (this.glow || 1) / m.state.glow : 0;        // a fire's flicker needs no new picture
     SKY.uFromView.value.copy(cam.matrixWorld);
     r.setRenderTarget(this.sceneRT); r.render(this.scene, cam);
     if (this.ground.visible) this.prime = false;
-    if (T.ao) this.ao.render(r);
+    this.shadowed = this.shadowEpoch;
+    if (ao) { this.ao.render(r); this.stats.ao++; }
     out.tDiffuse.value = this.sceneRT.texture;
-    out.tAO.value = T.ao ? this.ao.pdRenderTarget.texture : this.WHITE;
+    out.tAO.value = T.ao ? this.ao.pdRenderTarget.texture : this.WHITE; out.aoTo.value.copy(this.aoShot.to);
     // the lens opens as the camera moves in, focused on the stylus
     const tip = this.tip || (this.tip = new THREE.Vector3()), st = stylusAt(this.armAngle), h = r.domElement.height;
     const open = T.dof && T.ao ? Math.max(smooth(Math.max(0, Math.min(1, (this.zoom - 1.25) / 1.5))), .5 * smooth(Math.max(0, Math.min(1, (this.view.z - 1.5) / 1.5)))) : 0;
@@ -3951,7 +4062,7 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
       this.away = Math.max(0, Math.min(1, c0 + s * (c1 + s * (c2 + s * (c3 + s * (c4 + s * c5))))));
       this.awayVel = (c1 + s * (2 * c2 + s * (3 * c3 + s * (4 * c4 + s * 5 * c5)))) / a.T;
       this.awayAcc = (2 * c2 + s * (6 * c3 + s * (12 * c4 + s * 20 * c5))) / (a.T * a.T);
-      if (s >= 1) { this.away = this.awayOn ? 1 : 0; this.awayVel = this.awayAcc = 0; this.awayAnim = null; this.aoDirty = true; }
+      if (s >= 1) { this.away = this.awayOn ? 1 : 0; this.awayVel = this.awayAcc = 0; this.awayAnim = null; }
     }
     if (this.seatAnim && (this.seatAnim.t += calm ? 9 : dt) >= 1.1) this.seatAnim = null;
     // from one room's table to another's: back under the deck, changed there, and out again
@@ -3979,10 +4090,11 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
     }
 
     // full frame rate while anything moves faster than the camera drift; see loop()
-    const moving = [this.armAngle, this.lift, this.lidOpen, this.knob.rotation.y, this.fader?.position.z ?? 0, this.selector?.rotation.y ?? 0, this.lampUp, this.lampLevel, this.strobeLevel, Object.values(this.ledLevel).reduce((x, y) => x + y, 0), this.zoom, this.roomZoom, this.tableIn, this.showcase, this.pointer.x, this.pointer.y];
+    this.ledsNow = Object.values(this.ledLevel).reduce((x, y, i) => x + y * (i + 1), 0);          // one going out as another comes on is a change too
+    const moving = [this.armAngle, this.lift, this.lidOpen, this.knob.rotation.y, this.fader?.position.z ?? 0, this.selector?.rotation.y ?? 0, this.lampUp, this.lampLevel, this.strobeLevel, this.ledsNow, this.zoom, this.roomZoom, this.tableIn, this.showcase, this.pointer.x, this.pointer.y];
     const prev = this.movingPrev;
     this.movingPrev = moving;
-    this.busy = this.platterVel > .3 || !!this.recordSwap || !!this.regionAnim || !!this.awayAnim || !!this.seatAnim || !!this.tableNext || !!this.pressing || !!this.dragArm || !!this.dragPitch || !!this.dragVol
+    this.busy = this.platterVel > .3 || !!this.recordSwap || !!this.regionAnim || !!this.awayAnim || !!this.seatAnim || !!this.tableNext || this.fading || !!this.pressing || !!this.dragArm || !!this.dragPitch || !!this.dragVol
       || this.intro < 1 || !prev || moving.some((v, i) => Math.abs(v - prev[i]) > 1e-4);
   }
 }
