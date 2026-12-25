@@ -2074,6 +2074,7 @@ export class Turntable {
   // The driver gave the graphics context back, empty. three uploads pictures and shaders again by itself; what
   // had been rendered (reflections, occlusion, the still picture) has to be drawn again.
   restore() {
+    new SoftShadows(this.renderer);                // three made its shadow maps anew, and draws them its own way again
     this.roomEnvs.clear();
     this.studio = null;
     this.gpuTimer = new GpuTimer(this.renderer.getContext());
