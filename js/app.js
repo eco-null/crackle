@@ -13,7 +13,7 @@ const body = document.body;
 const PREFS_KEY = 'vinyl.prefs.v2';
 const prefs = Object.assign({
   material: 'walnut', vinyl: 'black', room: 'cream', lyrics: true, lid: false, focus: false, focusLyrics: false,
-  clock: false, motion: true, glow: true, blur: 8, rpm: 33, metal: 'silver', layout: 'classic', quality: 'auto', volume: .8, surface: false, ytPanel: false, ytGhost: false,
+  clock: false, motion: true, glow: true, blur: 8, rpm: 33, metal: 'silver', layout: 'classic', quality: 'auto', volume: .8, surface: false, ytPanel: false, ytGhost: false, right: false, away: false,
 }, (() => { try { return JSON.parse(localStorage.getItem(PREFS_KEY)) || {}; } catch { return {}; } })());
 const save = () => { try { localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)); } catch { /* private mode */ } };
 // rooms renamed when the photographed set replaced the first backdrops
@@ -91,6 +91,8 @@ function seekTo(ms) {
   run(() => active.seek(ms));
 }
 
+const narrowLayout = matchMedia('(max-width: 900px), (max-aspect-ratio: 1/1)');
+
 // ---------- the deck ----------
 const tt = (() => {
   try {
@@ -145,8 +147,8 @@ if (new URLSearchParams(location.search).has('debug')) {
       `fps      ${s.fps.toFixed(0)}  refresh ${tt.refreshHz || '?'} Hz`,
       `gpu      ${s.gpu == null ? 'n/a' : s.gpu.toFixed(2) + ' ms'}   cpu ${s.cpu.toFixed(2)} ms`,
       `calls    ${s.calls}   tris ${(s.tris / 1000).toFixed(0)}k`,
-      `aa       msaa${tt.T.msaa}${tt.accum.enabled ? `  accum ${tt.accum.n}/${tt.accum.max}` : ''}${tt.sharpen.enabled ? `  sharpen ${tt.sharpenAmount.toFixed(2)}` : ''}`,
-      `ao       ${tt.ao.enabled ? per('ao') + '/s' : 'off'}   shadows ${per('shadows')}/s`,
+      `aa       msaa${tt.T.msaa}${tt.accum.n ? `  accum ${tt.accum.n}/${tt.accum.max}` : ''}${tt.sharpenAmount > .02 ? `  sharpen ${tt.sharpenAmount.toFixed(2)}` : ''}`,
+      `ao       ${tt.T.ao ? per('ao') + '/s' : 'off'}   shadows ${per('shadows')}/s`,
       `drawn    ${(drawn / sec).toFixed(1)}/s   resting ${drawn + rested ? Math.round(rested / (drawn + rested) * 100) : 0}%   dust only ${per('fx')}/s`,
       `build    ${s.build} ms   programs ${tt.renderer.info.programs?.length}`,
     ].join('\n');
@@ -185,6 +187,9 @@ const canBake = (() => {
   try { const g = document.createElement('canvas').getContext('2d'); g.filter = 'blur(2px)'; return g.filter === 'blur(2px)'; } catch { return false; }
 })();
 let roomPhoto = null, bakeTimer;
+// the photos keep their furniture on the left, behind the panel, and the wall free for the deck: with the panel on the right they turn round
+const flipped = () => prefs.right && !narrowLayout.matches;
+const currentRoom = () => ROOMS.find((r) => r.id === prefs.room) || ROOMS[0];
 // a soft blur has fewer than 256 steps over half a screen, which shows as bands: a grain of one or two
 // levels, tiled over the picture, hides them
 let grain = null;
@@ -211,15 +216,16 @@ function bakeRoom(cv, img) {
   cv.width = cw; cv.height = ch;
   const g = cv.getContext('2d');
   g.filter = `blur(${r.toFixed(2)}px) saturate(1.04)`;
+  g.save(); if (flipped()) { g.translate(cw, 0); g.scale(-1, 1); }
   g.drawImage(src, -pad, -pad);
-  g.filter = 'none';
+  g.restore(); g.filter = 'none';
   const album = getComputedStyle(document.documentElement).getPropertyValue('--album').trim();
   if (prefs.glow && album && album !== 'transparent') {
     // the same glow as .room-glow: soft-light, 55 %, an ellipse 48 % x 60 % at 66 % 48 %
     g.fillStyle = album; const solid = g.fillStyle;
     g.save();
     g.globalCompositeOperation = 'soft-light'; g.globalAlpha = .55;
-    g.translate(cw * .66, ch * .48); g.scale(1, (.6 * ch) / (.48 * cw));
+    g.translate(cw * (flipped() ? .34 : .66), ch * .48); g.scale(1, (.6 * ch) / (.48 * cw));
     const gr = g.createRadialGradient(0, 0, 0, 0, 0, .48 * cw);
     gr.addColorStop(0, solid); gr.addColorStop(.7, solid.startsWith('#') ? `${solid}00` : 'rgba(0,0,0,0)');
     g.fillStyle = gr; g.fillRect(-cw * 2, -ch * 4, cw * 4, ch * 8);
@@ -245,27 +251,72 @@ function rebake(fade, delay = 60) {
   clearTimeout(bakeTimer);
   bakeTimer = setTimeout(() => { const f = bakeFade; bakeFade = false; if (roomPhoto) showRoom(roomPhoto, f); }, delay);
 }
-addEventListener('resize', () => rebake(false, 400));
+addEventListener('resize', () => { rebake(false, 400); drawFar(); });
+
+// ---------- the deck in its room ----------
+// Stepped back, the photo is shown as it is, a breath out of focus, and the deck stands at its seat in it (see ROOMS). The same
+// placing of the photo on the page gives both, so the two agree at every window size.
+function drawFar() {
+  const room = currentRoom(), s = room.seat, photo = roomPhoto, W = innerWidth, H = innerHeight, flip = flipped();
+  const nw = photo?.naturalWidth || 1920, nh = photo?.naturalHeight || 1080;
+  if (!W || !H || (room.img && !photo)) return;
+  const c = Math.max(W / nw, H / nh), pw = nw * c, ph = nh * c, fx = flip ? 1 - s.at[0] : s.at[0];
+  // a window narrower than the photo is laid over the part where the deck stands
+  const x0 = Math.min(0, Math.max(W - pw, (narrowLayout.matches ? W / 2 : fx * W) - fx * pw)), y0 = H - ph;
+  tt.setSeat({ ...s, x: x0 + fx * pw, y: y0 + s.at[1] * ph, horizon: y0 + s.horizon * ph, edge: s.edge && y0 + s.edge * ph,
+    width: Math.min(s.size * pw, W * .84), yaw: flip ? -s.yaw : s.yaw, tint: photo && tableTint(photo, s.at) });
+  if (!photo || !prefs.away) return;
+  const cv = $('#room-far'), pad = 12, k = Math.min(1, 1920 / W, Math.max(1, nw / pw));
+  cv.width = Math.round((W + 2 * pad) * k); cv.height = Math.round((H + 2 * pad) * k);
+  const g = cv.getContext('2d');
+  g.setTransform(k, 0, 0, k, pad * k, pad * k);
+  if (flip) { g.translate(W, 0); g.scale(-1, 1); }
+  const x = flip ? W - x0 - pw : x0;
+  g.drawImage(photo, x - 40, y0 - 40, pw + 80, ph + 80);        // a bleed for the blur and the slow drift
+  g.filter = `blur(${(1.1 * k * W / 1920).toFixed(2)}px)`;
+  g.drawImage(photo, x, y0, pw, ph);
+}
+// the table's own colour in the photo, where the deck will stand
+const tints = new Map();
+function tableTint(photo, [x, y]) {
+  if (tints.has(photo.src)) return tints.get(photo.src);
+  const cv = document.createElement('canvas'); cv.width = cv.height = 1;
+  const g = cv.getContext('2d'), w = photo.naturalWidth, h = photo.naturalHeight;
+  g.imageSmoothingQuality = 'high';
+  g.drawImage(photo, (x - .16) * w, (y - .04) * h, .32 * w, .1 * h, 0, 0, 1, 1);
+  const t = [...g.getImageData(0, 0, 1, 1).data].slice(0, 3).map((v) => v / 255);
+  tints.set(photo.src, t);
+  return t;
+}
+tt.onSway = (x, y) => { $('#room-far').style.transform = `translate(${x}px, ${y}px)`; };
+function setAway(on, instant = false) {
+  prefs.away = on; save();
+  body.classList.toggle('away', on);
+  setToggle('#b-away', on);
+  if (on) { drawFar(); tt.setZoom(1); idleZoom = null; }
+  tt.setAway(on, instant);
+}
 
 function applyRoom() {
-  const room = ROOMS.find((r) => r.id === prefs.room) || ROOMS[0];
+  const room = currentRoom();
   const el = $('#room');
   el.classList.toggle('plain', !room.img);
   body.classList.toggle('tone-light', room.tone === 'light');
   body.classList.toggle('tone-dark', room.tone !== 'light');
-  tt.setRoom({ id: room.id, img: room.img ? asset(room.img) : null, light: room.light });
+  tt.setRoom({ id: room.id, img: room.img ? asset(room.img) : null, light: room.light, flip: flipped() });
   document.querySelector('meta[name=theme-color]').content = room.tone === 'light' ? '#efe9df' : '#17130f';
   document.documentElement.style.setProperty('--blur', `${prefs.blur}px`);
   el.classList.toggle('baked', canBake);
   if (room.img) {
     const img = new Image();
     img.onload = () => {
-      if ((ROOMS.find((r) => r.id === prefs.room) || ROOMS[0]) !== room) return;   // another room was picked meanwhile
+      if (currentRoom() !== room) return;   // another room was picked meanwhile
       roomPhoto = img;
+      drawFar();
       if (canBake) rebake(true, 0); else showRoom(img, true);
     };
     img.src = asset(room.img);
-  } else { roomPhoto = null; clearTimeout(bakeTimer); }
+  } else { roomPhoto = null; clearTimeout(bakeTimer); drawFar(); }
   document.querySelectorAll('.room-card').forEach((c) => c.setAttribute('aria-checked', String(c.dataset.id === room.id)));
 }
 
@@ -793,7 +844,7 @@ function wake() {
     body.classList.add('idle');
     requestAnimationFrame(() => placeDeck());
     // and the deck grows a touch, on top of whatever zoom is set; waking gives the zoom back
-    if (!prefs.focus && !body.classList.contains('customizing')) { idleZoom = tt.zoomTarget; tt.setZoom(idleZoom * 1.08); }
+    if (!prefs.focus && !prefs.away && !body.classList.contains('customizing')) { idleZoom = tt.zoomTarget; tt.setZoom(idleZoom * 1.08); }
     setTimeout(() => { lyricIndex = -1; }, 950);   // the lyrics box grew: re-centre the current line
     if (document.activeElement?.closest('#dock, #transport')) document.activeElement.blur();
   }, 4000);
@@ -975,6 +1026,8 @@ function buildSheets() {
   bind('#o-ytghost', 'ytGhost', layoutYt);
   bind('#o-surface', 'surface', () => noise.setEnabled(prefs.surface));
   bind('#o-motion', 'motion', () => { tt.followPointer = prefs.motion; });
+  $('#o-side').checked = prefs.right;
+  $('#o-side').addEventListener('change', (e) => setSide(e.target.checked));
   bind('#o-glow', 'glow', () => { body.classList.toggle('glow', prefs.glow && !!tt.albumColor); rebake(true); });
   $('#o-blur').value = prefs.blur;
   $('#o-blur').addEventListener('input', (e) => { prefs.blur = +e.target.value; save(); document.documentElement.style.setProperty('--blur', `${prefs.blur}px`); rebake(false, 120); });
@@ -1020,7 +1073,6 @@ function placeYtCard() {
 // Where the YouTube player is drawn: the floating card (default), the cover's slot in the panel, or a
 // see-through full-screen ghost over the record at full zoom in focus mode. The iframe itself never
 // moves in the DOM (moving it would reload the video); only its box on screen changes.
-const narrowLayout = matchMedia('(max-width: 900px), (max-aspect-ratio: 1/1)');
 let ytMode = 'card';
 function layoutYt() {
   const card = $('#yt-card');
@@ -1115,13 +1167,46 @@ function showZoom() {
   clearTimeout(zoomTip);
   zoomTip = setTimeout(() => el.classList.remove('show'), 900);
 }
+// Rolling out past the full deck steps back into the room, rolling in steps up to it again. That takes a little more of a pull than a
+// zoom, and the rest of the same gesture is let go, so a trackpad's run-out does not carry on into the next view.
+let pull = 0, pullAt = 0, pullHold = 0;
 $('#deck').addEventListener('wheel', (e) => {
   e.preventDefault();
-  const step = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
-  tt.setZoom(tt.zoomTarget * Math.exp(-step * (e.ctrlKey ? .01 : .0016)));
-  showZoom();
+  const now = performance.now(), step = (e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY) * (e.ctrlKey ? 6 : 1);
+  if (now < pullHold) { pullHold = Math.max(pullHold, now + 140); return; }
+  if (now - pullAt > 400) pull = 0;
+  pullAt = now;
+  const z = tt.zoomTarget * Math.exp(-step * .0016), over = prefs.away ? step < 0 : step > 0 && z < 1;
+  if (prefs.away || over) {
+    pull = over ? pull + Math.abs(step) : 0;
+    if (!prefs.away && tt.zoomTarget > 1) { tt.setZoom(1); showZoom(); }
+    if (pull > 90) { pull = 0; pullHold = now + 700; setAway(!prefs.away); }
+    return;
+  }
+  pull = 0;
+  tt.setZoom(z); showZoom();
 }, { passive: false });
-$('#deck').addEventListener('dblclick', () => { if (tt.zoomTarget !== 1) { tt.setZoom(1); showZoom(); } });
+$('#deck').addEventListener('dblclick', () => { if (prefs.away) setAway(false); else if (tt.zoomTarget !== 1) { tt.setZoom(1); showZoom(); } });
+$('#b-away').addEventListener('click', () => setAway(!prefs.away));
+$('#b-side').addEventListener('click', () => setSide(!prefs.right));
+
+// The panel and the dock change sides: they fade, the deck and its room swing over, and they return where it stood.
+let sideTimer;
+function setSide(right) {
+  if (right === prefs.right) return;
+  prefs.right = right; save();
+  $('#o-side').checked = right;
+  body.classList.add('switching');
+  clearTimeout(sideTimer);
+  sideTimer = setTimeout(() => { placeSide(); body.classList.remove('switching'); }, 200);
+}
+function placeSide(instant = false) {
+  body.classList.toggle('side-right', prefs.right);
+  $('#b-side').title = `Move the controls to the ${prefs.right ? 'left' : 'right'}  ${prefs.right ? '⇧←' : '⇧→'}`;
+  applyRoom();
+  placeDeck(instant);
+}
+narrowLayout.addEventListener('change', () => { if (prefs.right) applyRoom(); });
 $('#b-lyrics').addEventListener('click', () => setLyricsOn(!prefs.lyrics));
 $('#b-lid').addEventListener('click', () => setLid(!prefs.lid));
 $('#b-full').addEventListener('click', toggleFullscreen);
@@ -1147,6 +1232,7 @@ window.addEventListener('keydown', (e) => {
   const side = document.querySelector('dialog.side[open]');
   if (side && e.key === 'Escape') { e.preventDefault(); side.close(); return; }
   if (document.querySelector('dialog[open]:not(.side)')) return;
+  if (e.shiftKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) { e.preventDefault(); setSide(e.key === 'ArrowRight'); return; }
   const onControl = e.target.closest?.('#dock button, #transport button');
   if (wasIdle && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) { e.preventDefault(); $('#b-play').focus(); return; }
   if (onControl && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
@@ -1165,7 +1251,7 @@ window.addEventListener('keydown', (e) => {
     ArrowDown: () => $('#b-play').focus(), '/': () => $('#q').focus(),
     f: () => setFocus(!prefs.focus), c: () => setLid(!prefs.lid),
     l: () => (prefs.focus ? setFocusLyrics(!prefs.focusLyrics) : setLyricsOn(!prefs.lyrics)),
-    0: () => tt.setZoom(1),
+    0: () => { if (prefs.away) setAway(false); tt.setZoom(1); }, o: () => setAway(!prefs.away),
     '-': () => setVolume(prefs.volume - .05), '=': () => setVolume(prefs.volume + .05), '+': () => setVolume(prefs.volume + .05),
     m: () => { cycle(MATERIALS, 'material', e.shiftKey ? -1 : 1); applyLook(); },
     v: () => { cycle(VINYLS, 'vinyl', 1, (v) => `${v.name} pressing`); applyLook(); },
@@ -1180,8 +1266,9 @@ window.addEventListener('keydown', (e) => {
 // ---------- boot ----------
 buildSheets();
 applyLook();
-applyRoom();
+placeSide(true);
 setFocus(prefs.focus);
+if (prefs.away) setAway(true, true);
 setFocusLyrics(false);
 setLyricsOn(prefs.lyrics);
 setLid(prefs.lid);

@@ -49,11 +49,7 @@
   <link rel="modulepreload" href="js/sources/youtube.js">
   <link rel="modulepreload" href="js/sources/local.js">
   <link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js">
-  <link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/postprocessing/EffectComposer.js">
   <link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/postprocessing/Pass.js">
-  <link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/postprocessing/MaskPass.js">
-  <link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/postprocessing/RenderPass.js">
-  <link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/postprocessing/ShaderPass.js">
   <link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/postprocessing/GTAOPass.js">
   <link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/shaders/CopyShader.js">
   <link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/shaders/GTAOShader.js">
@@ -61,8 +57,6 @@
   <link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/math/SimplexNoise.js">
   <link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/loaders/RGBELoader.js">
   <link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/geometries/RoundedBoxGeometry.js">
-  <link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/lights/RectAreaLightUniformsLib.js">
-  <link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/lights/RectAreaLightTexturesLib.js">
   <link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/utils/BufferGeometryUtils.js">
   <script type="module" src="js/app.js" onerror="crackleFailed('Crackle could not load', 'A part of the page did not arrive. Check the connection, or a blocker that stops cdn.jsdelivr.net, then reload.')"></script>
 </head>
@@ -79,6 +73,8 @@
       <symbol id="i-room" viewBox="0 0 24 24"><path d="M4 20V9.5L12 4l8 5.5V20"/><path d="M9 20v-5.5h6V20"/></symbol>
       <symbol id="i-lyrics" viewBox="0 0 24 24"><path d="M4 6.5h16M4 11.5h11M4 16.5h7"/></symbol>
       <symbol id="i-focus" viewBox="0 0 24 24"><path d="M4 9V5.5A1.5 1.5 0 0 1 5.5 4H9M15 4h3.5A1.5 1.5 0 0 1 20 5.5V9M20 15v3.5a1.5 1.5 0 0 1-1.5 1.5H15M9 20H5.5A1.5 1.5 0 0 1 4 18.5V15"/><circle cx="12" cy="12" r="2"/></symbol>
+      <symbol id="i-away" viewBox="0 0 24 24"><path d="M3 16h18M5.5 16v4M18.5 16v4"/><rect x="7" y="11.5" width="10" height="4.5" rx="1"/><path d="M9 11.5h5M4 5.5h16"/></symbol>
+      <symbol id="i-side" viewBox="0 0 24 24"><path d="M7 8l-4 4 4 4M17 8l4 4-4 4M3 12h18"/></symbol>
       <symbol id="i-full" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></symbol>
       <symbol id="i-lid" viewBox="0 0 24 24"><rect x="3.5" y="9" width="17" height="10" rx="2"/><path d="M5 9 7 5h10l2 4"/></symbol>
       <symbol id="i-wheel" viewBox="0 0 24 24"><rect x="7" y="3.5" width="10" height="17" rx="5"/><path d="M12 7.5v3"/></symbol>
@@ -98,6 +94,7 @@
 
   <div id="room" aria-hidden="true">
     <canvas class="room-img"></canvas><canvas class="room-img"></canvas>
+    <canvas id="room-far"></canvas>
     <div class="room-glow"></div>
     <div class="room-veil"></div>
   </div>
@@ -116,7 +113,7 @@
       <button id="sp-login" class="glass pill" type="button"><svg aria-hidden="true"><use href="#i-spotify"/></svg><span>Log in with Spotify</span></button>
     </div>
     <div class="top-right">
-      <div id="zoom-hint" aria-hidden="true"><svg><use href="#i-wheel"/></svg><span>Scroll to zoom · double-click to reset</span></div>
+      <div id="zoom-hint" aria-hidden="true"><svg><use href="#i-wheel"/></svg><span>Scroll in for the needle, out for the room</span></div>
       <div class="clock mono" id="clock" hidden></div>
     </div>
   </header>
@@ -154,6 +151,8 @@
     <button class="icon-btn toggle" id="b-lyrics" aria-label="Lyrics" title="Lyrics  L" aria-pressed="true"><svg><use href="#i-lyrics"/></svg></button>
     <button class="icon-btn toggle" id="b-lid" aria-label="Dust cover" title="Dust cover  C" aria-pressed="false"><svg><use href="#i-lid"/></svg></button>
     <button class="icon-btn toggle" id="b-focus" aria-label="Focus mode" title="Focus  F" aria-pressed="false"><svg><use href="#i-focus"/></svg></button>
+    <button class="icon-btn toggle" id="b-away" aria-label="See the turntable in the room" title="In the room  O" aria-pressed="false"><svg><use href="#i-away"/></svg></button>
+    <button class="icon-btn" id="b-side" aria-label="Move the controls to the other side" title="Move the controls to the right  ⇧→"><svg><use href="#i-side"/></svg></button>
     <button class="icon-btn" id="b-full" aria-label="Full screen" title="Full screen  Enter"><svg><use href="#i-full"/></svg></button>
     <button class="icon-btn" data-open="keys" aria-label="Shortcuts" title="Shortcuts  ?"><svg><use href="#i-keys"/></svg></button>
     <button class="icon-btn" id="b-install" aria-label="Install the app" title="Install the app" hidden><svg><use href="#i-install"/></svg></button>
@@ -231,6 +230,7 @@
     <div class="toggles">
       <label class="switch"><input type="checkbox" id="o-clock"><span>Clock</span></label>
       <label class="switch"><input type="checkbox" id="o-motion" checked><span>Follow the pointer</span></label>
+      <label class="switch" id="side-switch"><input type="checkbox" id="o-side"><span>Controls on the right</span></label>
     </div>
     <div class="label mono">Quality</div>
     <div class="vinyls" id="quality" role="radiogroup" aria-label="Picture quality"></div>
@@ -256,7 +256,9 @@
       <dt><kbd>F</kbd></dt><dd>Focus mode</dd>
       <dt><kbd>Q</kbd></dt><dd>Queue</dd>
       <dt><kbd>L</kbd></dt><dd>Lyrics (in focus mode: the lyrics column)</dd>
-      <dt>Wheel <kbd>0</kbd></dt><dd>Zoom in focus mode / reset</dd>
+      <dt>Wheel <kbd>0</kbd></dt><dd>Zoom / reset</dd>
+      <dt>Wheel out <kbd>O</kbd></dt><dd>Step back: the turntable in its room</dd>
+      <dt><kbd>⇧←</kbd> <kbd>⇧→</kbd></dt><dd>Controls on the left / right</dd>
       <dt><kbd>M</kbd> <kbd>⇧M</kbd></dt><dd>Next / previous body</dd>
       <dt><kbd>V</kbd></dt><dd>Next pressing</dd>
       <dt><kbd>R</kbd></dt><dd>Next room</dd>

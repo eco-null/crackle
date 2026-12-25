@@ -41,7 +41,11 @@ Each room photo also lights the deck. The photo becomes the reflection environme
 - 9 pressings: black, smoke, oxblood, amber, cream, marble, splatter, cover-coloured, picture disc.
 - 18 rooms: plain, morning, japandi, sunroom, coast, snow cabin, loft, concrete, seventies, desert, rain, reading nook, library, listening room, late bar, fireplace, city night, neon.
 
-Settings open beside the deck, not over it, so you see every change as you make it.
+Settings open beside the deck, not over it, so you see every change as you make it. The controls can stand on the left or the right; the room turns round with them.
+
+**In the room**
+
+Scroll out, or press O, and the camera steps back until the turntable stands in its room: on the bar's counter, on the window sill beside the cup, on the desk in the library. Where a photo has a table, the deck stands on that one, at the photo's own eye level, with its shadow and its reflection in the polish; where it has none, a table that suits the room is put there. Scroll in to come back.
 
 **Focus mode**
 
@@ -94,6 +98,7 @@ YouTube videos play in a small card you can drag anywhere. Two optional settings
 | Space | Play / pause | F | Focus mode |
 | ← → | Previous / next | L | Lyrics |
 | / | Search | Wheel, 0 | Zoom in focus mode, reset |
+| Wheel out, O | Step back into the room | Shift+← → | Controls on the left / right |
 | M, Shift+M | Next / previous body | C | Dust cover |
 | V | Next pressing | 3 4 7 | 33⅓ / 45 / 78 rpm |
 | R | Next room | Enter | Full screen |
@@ -137,7 +142,8 @@ Search uses public [Piped](https://github.com/TeamPiped/Piped) mirrors, which ar
 
 ## How it's built
 
-- **three.js 0.170** from jsDelivr, no bundler. Physically based materials with anisotropic brushed metal, clear-coated lacquer, knurled normals and record grooves computed in the shader. The hardware reflects the deck it stands on, and the lacquer and the vinyl reflect the hardware (planar reflections, redrawn only when the view or a part moves). Close up the lens has a shallow depth of field, focused on the stylus. VSM soft shadows, ground-truth ambient occlusion, neutral tone mapping before the multisampled edges are averaged.
+- **three.js 0.170** from jsDelivr, no bundler. Physically based materials: turned and brushed metal with anisotropic highlights, real knurling, powder coat, clear-coated lacquer, record grooves computed in the shader. The hardware reflects the deck it stands on, and the lacquer and the vinyl reflect the hardware (planar reflections, redrawn only when the view or a part moves). Close up the lens has a shallow depth of field, focused on the stylus.
+- **Light that lands:** one key light with soft shadows; the rest comes from the room's picture and is held back wherever a part covers the sky, from a shade map of the deck, analytic shading between the tonearm's parts and ground-truth ambient occlusion on screen. Tone mapping happens before the multisampled edges are averaged.
 - **Real scale in centimetres:** 12" record, 23 cm tonearm with 22° offset, lead-in at 14.75 cm, run-out at 6.4 cm.
 - **Motion:** quintic minimum-jerk arm travel, hydraulic cue descent, torque-limited platter, critically damped springs for knobs, faders and lid.
 - **Adaptive quality:** three tiers picked from the device; if frames run late the resolution drops, then the tier, and both come back when there is room. Shaders compile in the background before the first frame, so the page never freezes.

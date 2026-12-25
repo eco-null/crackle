@@ -8,14 +8,10 @@
 
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
-import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUniformsLib.js';
 import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
-import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
-import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
-import { Pass, FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
-import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
+import { mergeGeometries, toCreasedNormals } from 'three/addons/utils/BufferGeometryUtils.js';
 
 // CC0 assets from Poly Haven, loaded from its CDN (CORS enabled). The deck renders with the
 // built-in reflection room and photo textures until they arrive.
@@ -26,7 +22,7 @@ const pbrUrls = (id, res = '2k') => ({
   normal: `${PH}/Textures/jpg/${res}/${id}/${id}_nor_gl_${res}.jpg`,
   rough: `${PH}/Textures/jpg/${res}/${id}/${id}_rough_${res}.jpg`,
 });
-import { asset, METALS } from './materials.js';
+import { asset, METALS, TABLES } from './materials.js';
 
 const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
 
@@ -44,14 +40,24 @@ THREE.ShaderChunk.normal_fragment_maps += `
 #endif
 `;
 
+// three works out a lamp's full reflection for every point, also where its cone does not reach or a shadow lies, and
+// multiplies it by nothing: about a millisecond of every frame on a small GPU.
+THREE.ShaderChunk.lights_fragment_begin = THREE.ShaderChunk.lights_fragment_begin
+  .replaceAll('RE_Direct( directLight,', 'if ( directLight.color.r + directLight.color.g + directLight.color.b > 1e-4 ) RE_Direct( directLight,');
+
+// Seen edge on, a clear coat hides what lies under it, but three then counts a polished one's full mirror image there and
+// adds the weaker one of its real roughness: light goes missing, and every rounded edge gets a dark, dotted outline.
+THREE.ShaderLib.physical.fragmentShader = THREE.ShaderLib.physical.fragmentShader
+  .replace('saturate( dot( geometryClearcoatNormal, geometryViewDir ) )', 'max( .26, dot( geometryClearcoatNormal, geometryViewDir ) )');
+
 // Quality tiers. dpr: highest pixel ratio drawn; msaa: samples of the scene buffer (edge filters like SMAA
-// cost as much, even on a small integrated GPU, and break thin parts into dashes); dof: depth of field up close; ao: ambient occlusion; full: clearcoat, anisotropy and sheen;
-// fill: the softbox and the back light as lights (else drawn into the reflections, half the cost on a small GPU); shadow map sizes; fps: frame-rate
-// ceiling while moving; pbr: resolution of the scanned wood.
+// cost as much, even on a small integrated GPU, and break thin parts into dashes); dof: depth of field up close; ao: ambient occlusion on
+// screen, for the small parts (what stands on the deck shades it on every tier, see SkyShade); full: clearcoat, anisotropy and sheen;
+// shadow map sizes; fps: frame-rate ceiling while moving; pbr: resolution of the scanned wood.
 export const TIERS = {
-  high: { dpr: 2, msaa: 4, dof: true, ao: true, full: true, fill: true, key: 2048, lamp: 1024, sun: 1024, fps: 60, pbr: '2k' },
-  balanced: { dpr: 1.5, msaa: 4, ao: true, full: true, fill: false, key: 1024, lamp: 512, sun: 1024, fps: 60, pbr: '2k' },
-  low: { dpr: 1.25, msaa: 2, ao: false, full: false, fill: false, key: 1024, lamp: 512, sun: 512, fps: 30, pbr: '1k' },
+  high: { dpr: 2, msaa: 4, dof: true, ao: true, full: true, key: 2048, lamp: 1024, sun: 1024, fps: 60, pbr: '2k' },
+  balanced: { dpr: 1.5, msaa: 4, ao: true, full: true, key: 1024, lamp: 512, sun: 1024, fps: 60, pbr: '2k' },
+  low: { dpr: 1.25, msaa: 2, ao: false, full: false, key: 1024, lamp: 512, sun: 512, fps: 30, pbr: '1k' },
 };
 const TIER_ORDER = ['high', 'balanced', 'low'];
 // render scales the frame-rate governor steps through, on top of the tier's pixel ratio
@@ -104,7 +110,9 @@ const ADD_LIGHT = { blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, b
 const halton = (i, b) => { let f = 1, r = 0; while (i > 0) { f /= b; r += f * (i % b); i = Math.floor(i / b); } return r; };
 const QUAD_VS = 'varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }';
 
-// The scene's last step, to sRGB. Its materials tone-map themselves (see the composer's targets), so the
+const quad = (uniforms, fragmentShader) => new FullScreenQuad(new THREE.ShaderMaterial({ uniforms, vertexShader: QUAD_VS, fragmentShader, depthTest: false, depthWrite: false }));
+
+// The scene's last step, to sRGB. Its materials tone-map themselves (see finished()), so the
 // multisampled edges average finished colours instead of raw light: a bright highlight beside black does
 // not win every sample and leave a jagged edge. Where the deck ends, colour and coverage are taken apart
 // first, or the silhouette would carry a light fringe over the page. The ambient occlusion is laid on here
@@ -114,9 +122,9 @@ const QUAD_VS = 'varying vec2 vUv; void main() { vUv = uv; gl_Position = project
 // any close-up photograph. Samples in a spiral, each counted only as far as its own blur reaches, and one from
 // behind never over something sharper in front (after Gustafsson).
 const OutputShader = {
-  uniforms: { tDiffuse: { value: null }, tAO: { value: null }, aoAmount: { value: 0 }, tDepth: { value: null }, lens: { value: new THREE.Vector4() }, texel: { value: new THREE.Vector2(1, 1) } },
+  uniforms: { tDiffuse: { value: null }, tAO: { value: null }, tDepth: { value: null }, lens: { value: new THREE.Vector4() }, texel: { value: new THREE.Vector2(1, 1) } },
   vertexShader: QUAD_VS,
-  fragmentShader: `uniform sampler2D tDiffuse, tAO, tDepth; uniform float aoAmount; varying vec2 vUv;
+  fragmentShader: `uniform sampler2D tDiffuse, tAO, tDepth; varying vec2 vUv;
     uniform vec4 lens;            // near, far, distance in focus (cm), blur in pixels at twice that distance or at infinity
     uniform vec2 texel;
     float depthAt(vec2 at) { return lens.x * lens.y / (lens.y - textureLod(tDepth, at, 0.).r * (lens.y - lens.x)); }
@@ -145,7 +153,11 @@ const OutputShader = {
     }
     void main() {
       vec4 c = focused();
-      vec3 rgb = clamp(c.rgb / max(c.a, 1e-4), 0., 1.) * mix(1., texture2D(tAO, vUv).r, aoAmount);
+      vec3 rgb = clamp(c.rgb / max(c.a, 1e-4), 0., 1.);
+      // light bounces about in a corner and takes on the colour of its walls, so a corner in oak is brown, not grey
+      // (after Jimenez); what shines by itself, or mirrors a lamp, is not darkened
+      float ao = mix(texture2D(tAO, vUv).r, 1., smoothstep(.8, 1., max(rgb.r, max(rgb.g, rgb.b))));
+      rgb *= max(vec3(ao), ((ao * (2.0404 * rgb - .3324) + (.6417 - 4.7951 * rgb)) * ao + (2.7552 * rgb + .6903)) * ao);
       rgb = mix(rgb * 12.92, 1.055 * pow(rgb, vec3(1. / 2.4)) - .055, step(.0031308, rgb));
       rgb += (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(.06711056, .00583715)))) - .5) / 255.;
       gl_FragColor = vec4(rgb * c.a, c.a);
@@ -176,78 +188,38 @@ const SharpenShader = {
 // and averaged into the frames before it. Edges, grooves and the ambient occlusion settle to the look
 // of many samples per pixel; after `max` frames it keeps a running average, so the slow camera drift
 // stays smooth without ghosting.
-class AccumPass extends Pass {
+class Accumulator {
   constructor() {
-    super();
     const opts = { type: THREE.HalfFloatType, depthBuffer: false };
     this.rt = [new THREE.WebGLRenderTarget(1, 1, opts), new THREE.WebGLRenderTarget(1, 1, opts)];
     this.n = 0; this.max = 16;
-    this.blend = new FullScreenQuad(new THREE.ShaderMaterial({
-      uniforms: { tNew: { value: null }, tAcc: { value: null }, w: { value: 1 } },
-      vertexShader: QUAD_VS,
-      fragmentShader: 'uniform sampler2D tNew, tAcc; uniform float w; varying vec2 vUv; void main() { gl_FragColor = mix(texture2D(tAcc, vUv), texture2D(tNew, vUv), w); }',
-      depthTest: false, depthWrite: false,
-    }));
-    this.copy = new FullScreenQuad(new THREE.ShaderMaterial({
-      uniforms: { t: { value: null } },
-      vertexShader: QUAD_VS,
-      fragmentShader: 'uniform sampler2D t; varying vec2 vUv; void main() { gl_FragColor = texture2D(t, vUv); }',
-      depthTest: false, depthWrite: false,
-    }));
+    this.blend = quad({ tNew: { value: null }, tAcc: { value: null }, w: { value: 1 } },
+      'uniform sampler2D tNew, tAcc; uniform float w; varying vec2 vUv; void main() { gl_FragColor = mix(texture2D(tAcc, vUv), texture2D(tNew, vUv), w); }');
   }
   reset() { this.n = 0; }
   setSize(w, h) { for (const r of this.rt) r.setSize(w, h); this.n = 0; }
-  render(renderer, writeBuffer, readBuffer) {
+  add(renderer, picture) {
     this.n = Math.min(this.max, this.n + 1);
     const u = this.blend.material.uniforms;
-    u.tNew.value = readBuffer.texture; u.tAcc.value = this.rt[0].texture; u.w.value = 1 / this.n;
+    u.tNew.value = picture; u.tAcc.value = this.rt[0].texture; u.w.value = 1 / this.n;
     renderer.setRenderTarget(this.rt[1]); this.blend.render(renderer);
     this.rt.reverse();
-    this.copy.material.uniforms.t.value = this.rt[0].texture;
-    renderer.setRenderTarget(this.renderToScreen ? null : writeBuffer); this.copy.render(renderer);
+    return this.rt[0].texture;
   }
-  dispose() { for (const r of this.rt) r.dispose(); this.blend.dispose(); this.copy.dispose(); }
 }
 
-// The stylus lamp's beam and the dust in it are drawn last, over the finished frame. They are soft light
-// in the air with nothing to smooth, and the dust moves: still-frame accumulation smears the specks into
-// trails, sharpening rings them. Drawn apart, they also let the deck rest
-// while the dust keeps drifting: only this pass runs again (draw()).
-// The pass is always last, so it puts the frame on screen itself and adds the light on top.
-class FxPass extends Pass {
-  constructor(deck) {
-    super();
-    this.deck = deck;
-    this.needsSwap = false;
-    this.copy = new FullScreenQuad(new THREE.ShaderMaterial({
-      uniforms: { t: { value: null } },
-      vertexShader: QUAD_VS,
-      fragmentShader: 'uniform sampler2D t; varying vec2 vUv; void main() { gl_FragColor = texture2D(t, vUv); }',
-      depthTest: false, depthWrite: false,
-    }));
-  }
-  render(renderer, writeBuffer, readBuffer) {
-    this.frame = readBuffer;
-    this.draw(renderer);
-  }
-  draw(renderer) {
-    if (this.renderToScreen) {
-      this.copy.material.uniforms.t.value = this.frame.texture;
-      renderer.setRenderTarget(null); this.copy.render(renderer);
-    } else renderer.setRenderTarget(this.frame);
-    this.light(renderer);
-  }
-  light(renderer) {
-    const d = this.deck, cam = d.camera;
-    // the dust is drawn from the steady camera, without the sub-pixel jitter of accumulation
-    if (d.jittered) { cam.view.offsetX = d.viewBase.x; cam.view.offsetY = d.viewBase.y; cam.updateProjectionMatrix(); d.jittered = false; }
-    const auto = renderer.autoClear;
-    renderer.autoClear = false;
-    renderer.render(d.fxScene, cam);
-    renderer.autoClear = auto;
-  }
-  dispose() { this.copy.dispose(); }
-}
+// three tone-maps a material only when it draws to the screen or to a headset's buffer. A target marked as the latter gets
+// finished colours too, which is what lets multisampling smooth bright edges, and needs no more than eight bits
+// a channel to hold them: half the memory traffic of a floating-point buffer, which on a small GPU is a third of the frame.
+const finished = (rt) => { rt.isXRRenderTarget = true; rt.texture.colorSpace = THREE.LinearSRGBColorSpace; return rt; };
+// Eight bits show bands in dark lacquer unless the rounding is spread: half a level of noise, measured where the
+// buffer's sRGB steps are.
+THREE.ShaderChunk.tonemapping_fragment += `
+#if defined( TONE_MAPPING ) && defined( STANDARD )
+  gl_FragColor.rgb = clamp( gl_FragColor.rgb, 0., 1. );
+  gl_FragColor.rgb += ( fract( 52.9829189 * fract( dot( gl_FragCoord.xy, vec2( .06711056, .00583715 ) ) ) ) - .5 ) / 255. * ( .07 + 2.2 * pow( gl_FragColor.rgb, vec3( .55 ) ) );
+#endif
+`;
 
 // What a polished surface shows of the things standing on it: the scene from the camera's mirror image below the plane
 // y, at half size, with a mip chain to blur it by the surface's roughness. A point of the plane then finds its
@@ -259,7 +231,7 @@ class Mirror {
     this.cam = new THREE.PerspectiveCamera();
     this.cam.layers.set(layer);
     this.rt = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter });
-    this.rt.isXRRenderTarget = true; this.rt.texture.colorSpace = THREE.LinearSRGBColorSpace;   // the deck's own shaders, see the composer
+    finished(this.rt);
     this.u = { uMirror: { value: this.rt.texture }, uMirrorPx: { value: new THREE.Vector2(1, 1) }, uMirrorOn: { value: 0 } };
   }
   setSize(w, h) { this.rt.setSize(Math.max(1, w >> 1), Math.max(1, h >> 1)); this.u.uMirrorPx.value.set(1 / w, 1 / h); }
@@ -271,6 +243,7 @@ class Mirror {
     c.updateMatrixWorld();
     c.projectionMatrix.copy(camera.projectionMatrix); c.projectionMatrix.elements[8] *= -1;   // the framing's sideways shift
     c.projectionMatrixInverse.copy(c.projectionMatrix).invert();
+    SKY.uFromView.value.copy(c.matrixWorld);
     const was = renderer.getRenderTarget();
     shadows.autoUpdate = false;                       // the maps belong to the real camera and all its layers
     renderer.setRenderTarget(this.rt); renderer.render(scene, c); renderer.setRenderTarget(was);
@@ -292,6 +265,7 @@ const MAT_T = .3;
 const REC = { r: 15.24, t: .19, label: 5, hole: .36 };
 const WARP = .0032;                                       // rad: half a millimetre at the edge
 const LENS = .032;                                         // how open the lens is up close: blur at infinity over the picture's height
+const AWAY_FOV = 30;                                      // the lens when stepping back into the room, degrees
 const RIM_BUMP = -1.2;                                    // depth of the strobe dots
 const REC_Y = MAT_Y + MAT_T;                              // underside of record
 const REC_TOP = REC_Y + REC.t;
@@ -352,6 +326,170 @@ export const LAYOUTS = {
     lamp: { x: -19.6, z: 9.3 },
   },
 };
+
+// ---------- shade ----------
+// Lamps have shadow maps; light that comes from everywhere (the room, the softbox, the glow from behind) has none, and
+// without one everything on the deck looks cut out and pasted on. This works out, for each point of the deck's top and of
+// the record, how much of the sky it sees past the parts that stand on it or hang over it: a map of the
+// deck from above with the height each part starts and ends at, and rays through it from every point.
+// Unlike occlusion worked out on screen it does not depend on the view, has no grain, knows that the arm
+// floats and a post does not, and costs the picture one texture read. Drawn again only when a part moves.
+// r: seen from the deck's top, g: from the record.
+// One lamp leads and the rest only fill: how bright the softbox is in reflections, and how much light from around
+// lands on matte surfaces. More of either and shadows wash out, silver turns to white paint.
+const FILL_BOX = .5, FILL = .72;
+const SKY = { uSky: { value: null }, uFromView: { value: new THREE.Matrix4() }, uArm: { value: new THREE.Vector2(0, 1) } };
+class SkyShade {
+  constructor() {
+    const px = 6, near = { type: THREE.HalfFloatType, magFilter: THREE.NearestFilter, minFilter: THREE.NearestFilter };
+    this.heights = new THREE.WebGLRenderTarget(PL.w * 10, PL.d * 10, near);
+    this.raw = new THREE.WebGLRenderTarget(PL.w * px, PL.d * px, { depthBuffer: false, magFilter: THREE.NearestFilter, minFilter: THREE.NearestFilter });
+    this.rt = new THREE.WebGLRenderTarget(PL.w * px, PL.d * px, { depthBuffer: false });
+    SKY.uSky.value = this.rt.texture;
+    this.cam = new THREE.OrthographicCamera(-PL.w / 2, PL.w / 2, PL.d / 2, -PL.d / 2, 1, 60);
+    this.cam.position.y = 50; this.cam.up.set(0, 0, -1); this.cam.lookAt(0, 0, 0); this.cam.updateMatrixWorld();
+    this.cam.layers.set(1);                      // what stands on the deck, as for its mirror
+    // the highest and the lowest point over each spot, by keeping the larger of y and of -y
+    this.slabs = new THREE.ShaderMaterial({
+      vertexShader: 'varying float vY; void main() { vec4 w = modelMatrix * vec4(position, 1.); vY = w.y; gl_Position = projectionMatrix * viewMatrix * w; }',
+      fragmentShader: `varying float vY; void main() {
+        float deck = vY - ${TOP.toFixed(2)}, rec = vY - ${REC_TOP.toFixed(2)};
+        gl_FragColor = vec4(deck, -deck, rec > .12 ? vec2(rec, -rec) : vec2(-99.));
+      }`,
+      side: THREE.DoubleSide, depthTest: false, depthWrite: false,
+      blending: THREE.CustomBlending, blendEquation: THREE.MaxEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor,
+    });
+    this.rays = quad({ t: { value: this.heights.texture } }, `uniform sampler2D t; varying vec2 vUv;
+      const vec2 SIZE = vec2(${PL.w}., ${PL.d}.);
+      // the 16 pixels of a block share one even spiral of 192 rays between them; the blur below then sees them all
+      float mine() { vec2 p = mod(floor(gl_FragCoord.xy), 4.); return p.x + 4. * p.y; }
+      float seen(float from, bool rec) {
+        float open = 0., me = mine(), start = fract(me * .4375); vec2 at = (vUv - .5) * SIZE;
+        for (int i = 0; i < 12; i++) {
+          float k = float(i) * 16. + me, u = (k + .5) / 192., a = 6.2831853 * fract(k * .618034);
+          float run = sqrt(u / (1. - u)) + .02, far = min(8., run * 7.2), free = 1.;        // cm sideways for each cm up: as many rays as light arrives
+          for (int j = 0; j < 11; j++) {
+            float s = (float(j) + start) / 11.; s *= s * far;
+            vec4 o = texture2D(t, (at + vec2(cos(a), sin(a)) * s) / SIZE + .5);
+            vec2 slab = rec ? o.ba : o.rg;
+            float h = from + s / run;
+            if (h < slab.x && h > -slab.y) { free = 0.; break; }
+          }
+          open += free;
+        }
+        return open / 12.;
+      }
+      void main() {
+        vec4 o = texture2D(t, vUv);
+        // a low plate lying on the deck is itself the ground there; a part that stands on it hides its spot
+        bool stands = -o.y < .1 && o.x > .7, on = distance(vUv * SIZE - SIZE * .5, vec2(${C.x}., 0.)) < ${REC.r.toFixed(2)} + .4;
+        bool touches = -o.a < .5 && o.b > .12;
+        gl_FragColor = vec4(stands ? 0. : seen((-o.y < .1 ? max(o.x, 0.) : 0.) + .02, false), on && !touches ? seen(.02, true) : 1., stands ? 0. : 1., on && touches ? 0. : 1.);
+      }`);
+    // averages the block, leaving out hidden spots, so the shade runs right up to a part's foot
+    this.blur = quad({ t: { value: this.raw.texture } }, `uniform sampler2D t; varying vec2 vUv;
+      void main() {
+        vec2 px = 1. / vec2(textureSize(t, 0)), sum = vec2(0.), w = vec2(1e-4);
+        for (int y = -2; y <= 2; y++) for (int x = -2; x <= 2; x++) {
+          vec4 s = texture2D(t, vUv + vec2(x, y) * px);
+          vec2 k = s.ba * (abs(x) == 2 ? .5 : 1.) * (abs(y) == 2 ? .5 : 1.);
+          sum += s.rg * k; w += k;
+        }
+        gl_FragColor = vec4(mix(vec2(.3), sum / w, step(.01, w)), 0., 1.);
+      }`);
+  }
+  render(renderer, scene) {
+    const was = renderer.getRenderTarget(), shadows = renderer.shadowMap, { autoUpdate } = shadows;
+    const clear = renderer.getClearColor(new THREE.Color()), alpha = renderer.getClearAlpha();
+    shadows.autoUpdate = false; scene.overrideMaterial = this.slabs;
+    renderer.setRenderTarget(this.heights); renderer.setClearColor(new THREE.Color(99, 99, 99), -99);      // three multiplies the two: far below everything
+    renderer.render(scene, this.cam);
+    renderer.setClearColor(clear, alpha);
+    scene.overrideMaterial = null; shadows.autoUpdate = autoUpdate;
+    renderer.setRenderTarget(this.raw); this.rays.render(renderer);
+    renderer.setRenderTarget(this.rt); this.blur.render(renderer);
+    renderer.setRenderTarget(was);
+  }
+}
+// Every lit material of the deck reads it, and only for the light from around: lamps keep their own shadows. The
+// sides of a part near its foot see as little as the ground there. Below the top, the table takes the lower half of the view.
+THREE.MeshStandardMaterial.prototype.onBeforeCompile = (sh) => { Object.assign(sh.uniforms, SKY); };
+THREE.ShaderChunk.aomap_pars_fragment += `
+#ifdef STANDARD
+  uniform sampler2D uSky; uniform mat4 uFromView; uniform vec2 uArm;                // uArm: which way the tonearm points
+  // what a point of the table sees of the light around it past the deck: the plinth is a wall ${(PL.y0 + PL.h).toFixed(1)} cm high beside
+  // it, and under it only the gap at the feet lets any in
+  float tableSeen(vec2 at) {
+    vec2 q = abs(at) - vec2(${PL.w / 2 - .5}, ${PL.d / 2 - .5});
+    float s = length(max(q, 0.)) + min(max(q.x, q.y), 0.);
+    float wall = 1. - .62 * (1. - s / sqrt(s * s + 40.));
+    return s > 0. ? wall * mix(.5, 1., smoothstep(0., 1.6, s)) : mix(.19, .02, smoothstep(0., 3., -s));
+  }
+  #ifdef AMONG_ARM
+  // (compiled only into the materials of the parts that stand there: see buildArm)
+  // The arm's bearing is a stack of parts on top of each other, more than a map from above can tell. Their shapes are
+  // simple enough to ask directly how far it is to the nearest one: that gives the shade in every gap between
+  // them, and what of the room a metal part still mirrors past its neighbours. q: cm from the pivot's foot on the deck.
+  float rod(vec3 p, float r, float h) { vec2 d = abs(vec2(length(p.xz), p.y)) - vec2(r, h); return min(max(d.x, d.y), 0.) + length(max(d, 0.)); }
+  float armParts(vec3 q) {
+    vec3 l = vec3(dot(q.xz, uArm), q.y - ${(ARM_Y - TOP).toFixed(2)}, dot(q.xz, vec2(-uArm.y, uArm.x)));
+    float d = min(rod(q - vec3(0., .2, 0.), 3.66, .22), rod(q - vec3(0., .92, 0.), 2.24, .46));                 // plate, collar
+    d = min(d, min(rod(q - vec3(0., 1.6, 0.), 1.6, .22), rod(q - vec3(0., 2.6, 0.), .82, .95)));                 // scale, pillar
+    d = min(d, min(rod(q - vec3(-2.75, 1.05, -1.6), .62, .62), rod(q - vec3(2.9, 1.2, 1.2), .27, .84)));         // anti-skate, cue post
+    d = min(d, min(rod(l, 1.5, .82), rod(vec3(l.x, l.z, l.y + .2), .38, 1.88)));                                // bearing housing and its sides
+    return min(d, min(rod(vec3(l.y, l.x + 5.4, l.z), 1.38, 1.4), rod(vec3(l.y, l.x - 3., l.z), .3, 7.5)));     // counterweight, shaft and tube
+  }
+  vec3 fromPivot(vec3 at) { return at - vec3(${PIV.x.toFixed(2)}, ${TOP.toFixed(2)}, ${PIV.z.toFixed(2)}); }
+  bool amongArm(vec3 at) {
+    vec3 q = fromPivot(at);
+    return q.y > .42 && dot(q.xz, q.xz) < 72. && distance(at.xz, vec2(${C.x}., 0.)) > ${(REC.r + .5).toFixed(2)};
+  }
+  float armShade(vec3 q, vec3 n) {
+    float shut = 0., far = .09, w = .34;
+    for (int i = 0; i < 5; i++) { shut += w * max(0., 1. - min(armParts(q + n * far), q.y + n.y * far) / far); far *= 2.2; w *= .82; }
+    return clamp(1. - 1.05 * shut, .06, 1.);
+  }
+  float armMirror(vec3 q, vec3 r, float rough) {
+    float open = 1., t = .1;
+    for (int i = 0; i < 9; i++) { float d = armParts(q + r * t); open = min(open, .5 + .5 * d / (t * (.05 + rough))); t += clamp(d, .1, .9); }
+    return smoothstep(0., 1., open);
+  }
+  #endif
+  float skySeen(vec3 facing) {
+    vec3 at = (uFromView * vec4(-vViewPosition, 1.)).xyz, n = mat3(uFromView) * facing;
+    vec2 sky = texture2D(uSky, vec2(at.x + n.x * .3, -at.z - n.z * .3) / vec2(${PL.w}., ${PL.d}.) + .5).rg;
+    float seen;
+    #ifdef THE_TABLE
+      return tableSeen(at.xz);
+    #endif
+    #ifdef AMONG_ARM
+      if (amongArm(at)) seen = armShade(fromPivot(at), n); else
+    #endif
+    if (at.y > ${(REC_TOP - .3).toFixed(2)}) seen = mix(sky.g, 1., smoothstep(.1, 1.1, at.y - ${REC_TOP.toFixed(2)}));
+    else if (at.y > ${(TOP - .5).toFixed(2)}) seen = mix(sky.r, 1., smoothstep(.7, 2.2, at.y - ${TOP.toFixed(2)}));
+    else seen = mix(.34, 1., smoothstep(0., ${(TOP - .5).toFixed(2)}, at.y)) * mix(.08, 1., smoothstep(-.95, -.2, n.y));          // and the underside looks at nothing else
+    return seen;
+  }
+#endif
+`;
+THREE.ShaderChunk.aomap_fragment += `
+#ifdef STANDARD
+  float skyOpen = skySeen(nonPerturbedNormal);
+  reflectedLight.indirectDiffuse *= skyOpen * ${FILL};
+  float mirrorOpen = mix(1., skyOpen, .4 + .6 * material.roughness);
+  #ifdef AMONG_ARM
+    vec3 at = (uFromView * vec4(-vViewPosition, 1.)).xyz, n = mat3(uFromView) * nonPerturbedNormal;
+    if (amongArm(at)) mirrorOpen = mix(.12, 1., armMirror(fromPivot(at) + n * .04, reflect(mat3(uFromView) * -normalize(vViewPosition), n), material.roughness)) * mix(1., skyOpen, .55);
+  #endif
+  reflectedLight.indirectSpecular *= mirrorOpen;
+  #if defined( USE_CLEARCOAT )
+    clearcoatSpecularIndirect *= min(mirrorOpen, mix(1., skyOpen, .4));
+  #endif
+  #if defined( USE_SHEEN )
+    sheenSpecularIndirect *= skyOpen;
+  #endif
+#endif
+`;
 
 // ---------- generated textures ----------
 function dataTex(w, h, data, { srgb = false, repeat = false } = {}) {
@@ -414,7 +552,7 @@ function recordProfile() {
 
 // What changes around the turn as well, which is what makes the vinyl itself be seen turning. r: how loud the
 // groove is just there (short arcs, a different one every turn, under longer phrases), g: a little dust.
-// Plain arrays, so the same function runs in a worker (see recordDetailAsync).
+// Plain arrays, so the same function runs in a worker (see inWorker).
 function recordDetail(size) {
   const d = new Uint8Array(size * size * 2), c = size / 2, k = REC.r / c, tab = new Float32Array(256), mix = new Uint8Array(256);
   let s = 31;
@@ -460,23 +598,54 @@ function recordDetail(size) {
   return { size, d };
 }
 
-// The map takes a quarter of a second on a fast desktop and seconds on a TV: it is computed in a worker from
-// the same function, while the record shows evenly cut vinyl until it arrives.
-function recordDetailAsync(size) {
+// Patterns worked out point by point take a quarter of a second on a fast desktop and seconds on a TV: they are computed
+// in a worker from the same function, while the record shows plain vinyl until they arrive. `fn` may use only REC and smooth.
+function inWorker(fn, arg) {
   const src = `const smooth = ${smooth};
 const REC = ${JSON.stringify(REC)};
-${recordDetail}
-onmessage = (e) => { const r = recordDetail(e.data); postMessage(r, [r.d.buffer]); };`;
+${fn}
+onmessage = (e) => { const r = ${fn.name}(e.data); postMessage(r, [r.d.buffer]); };`;
   return new Promise((resolve) => {
     try {
       const url = URL.createObjectURL(new Blob([src], { type: 'text/javascript' }));
       const w = new Worker(url);
       const done = (d) => { resolve(d); w.terminate(); URL.revokeObjectURL(url); };
       w.onmessage = (e) => done(e.data);
-      w.onerror = () => done(recordDetail(size));
-      w.postMessage(size);
-    } catch { resolve(recordDetail(size)); }
+      w.onerror = () => done(fn(arg));
+      w.postMessage(arg);
+    } catch { resolve(fn(arg)); }
   });
+}
+
+// Marbled vinyl: two colours of hot biscuit under the press flow outward and fold into each other, so the veins run from the
+// label to the rim, wander, and never cross like brush strokes do.
+function marbleMap({ size, colors }) {
+  const d = new Uint8Array(size * size * 4), c = size / 2, tab = new Float32Array(256), mix = new Uint8Array(256);
+  let s = 41;
+  const rnd = () => (s = (s * 16807) % 2147483647) / 2147483647;
+  for (let i = 0; i < 256; i++) { tab[i] = rnd(); mix[i] = i; }
+  for (let i = 255; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)), m = mix[i]; mix[i] = mix[j]; mix[j] = m; }
+  const noise = (a, b, m) => {
+    const ia = Math.floor(a), ib = Math.floor(b), fa = smooth(a - ia), fb = smooth(b - ib), i0 = ((ia % m) + m) % m, i1 = (i0 + 1) % m;
+    const t = (x, y) => tab[mix[(mix[x & 255] + y) & 255]], p = t(i0, ib), q = t(i0, ib + 1);
+    return (p + (t(i1, ib) - p) * fa) * (1 - fb) + (q + (t(i1, ib + 1) - q) * fa) * fb;
+  };
+  const layers = [[6, 2.2, 1], [13, 5, .55], [29, 11, .3], [61, 24, .16]];
+  const flow = (t, r, o) => { let v = 0, w = 0; for (const [m, q, k] of layers) { v += k * noise(t * m + o, r * q + o * 3, m); w += k; } return v / w; };
+  const rgb = colors.map((h) => [1, 3, 5].map((k) => parseInt(h.slice(k, k + 2), 16)));
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+    const dx = x + .5 - c, dy = y + .5 - c, r = Math.hypot(dx, dy) / c, o = (y * size + x) * 4;
+    d[o + 3] = 255;
+    if (r > 1.01) continue;
+    let t = Math.atan2(dy, dx) / 6.2831853 + .5;
+    const fold = flow(t, r, 5) - .5, push = flow(t, r, 9) - .5;
+    t += fold * .2 + r * .05;
+    const n = flow(t, r * .8 + push * .5, 0), fine = flow(t, r * 1.7 + push, 17);
+    const body = smooth(Math.max(0, Math.min(1, (n - .36) * 3.6))), vein = Math.max(0, 1 - Math.abs(n - .52) * 26) ** 1.5 + .6 * Math.max(0, 1 - Math.abs(fine - .5) * 40) * body;
+    const v = Math.min(1, vein) * .92, shade = .9 + .2 * fine;
+    for (let k = 0; k < 3; k++) d[o + k] = Math.min(255, (rgb[0][k] + (rgb[1][k] - rgb[0][k]) * body) * (1 - v) * shade + rgb[2][k] * v);
+  }
+  return { size, d };
 }
 
 // Circular brushing for machined round tops (knob, platter chamfer). three stretches a highlight along the
@@ -490,17 +659,79 @@ function circularAniso(size) {
   return dataTex(size, size, d);
 }
 
-// Knurling as a tangent-space normal map that repeats around a cylinder.
-function knurlNormal() {
-  const w = 256, hgt = 64, d = new Uint8Array(w * hgt * 4);
-  for (let y = 0; y < hgt; y++) for (let x = 0; x < w; x++) {
-    const sx = Math.sin((x / w) * Math.PI * 2 * 48 + y / hgt * Math.PI * 2 * 3);
-    const sy = Math.sin((x / w) * Math.PI * 2 * 48 - y / hgt * Math.PI * 2 * 3);
-    let nx = (sx + sy) * .35, ny = (sx - sy) * .12, nz = 1; const l = Math.hypot(nx, ny, nz);
-    const o = (y * w + x) * 4;
-    d[o] = (nx / l * .5 + .5) * 255; d[o + 1] = (ny / l * .5 + .5) * 255; d[o + 2] = (nz / l * .5 + .5) * 255; d[o + 3] = 255;
+// Diamond knurling, one tile per diamond: rows of small pyramids. The valleys between them see little light, which is
+// what makes knurling read as cut metal and not as a printed pattern.
+const KNURL_CM = .2;
+function knurlMaps() {
+  const S = 64, nrm = new Uint8Array(S * S * 4), tone = new Uint8Array(S * S * 4);
+  const saw = (t) => Math.abs(t - Math.floor(t) - .5) * 2, high = (x, y) => Math.min(1, 1.25 * Math.min(saw((x + y) / S), saw((x - y) / S)));
+  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+    const o = (y * S + x) * 4, h = high(x, y);
+    const nx = (high(x - 1, y) - high(x + 1, y)) * 9, ny = (high(x, y - 1) - high(x, y + 1)) * 9, l = Math.hypot(nx, ny, 1);
+    nrm[o] = (nx / l * .5 + .5) * 255; nrm[o + 1] = (ny / l * .5 + .5) * 255; nrm[o + 2] = (1 / l * .5 + .5) * 255; nrm[o + 3] = 255;
+    tone[o] = tone[o + 1] = tone[o + 2] = 255 * (.52 + .48 * smooth(Math.min(1, h * 1.6))); tone[o + 3] = 255;
   }
-  return dataTex(w, hgt, d, { repeat: true });
+  const maps = { normal: dataTex(S, S, nrm, { repeat: true }), tone: dataTex(S, S, tone, { srgb: true, repeat: true }) };
+  for (const t of [maps.normal, maps.tone]) { t.repeat.setScalar(1 / KNURL_CM); t.anisotropy = 8; }
+  return maps;
+}
+
+// Powder coat: the fine orange-peel of baked black paint. One tile is a centimetre.
+function powderNormal() {
+  const S = 128, d = new Uint8Array(S * S * 4), h = new Float32Array(S * S);
+  let s = 5;
+  const rnd = () => (s = (s * 16807) % 2147483647) / 2147483647;
+  for (let k = 0; k < 900; k++) {                    // overlapping soft grains, wrapping round the tile
+    const x = rnd() * S, y = rnd() * S, r = 2.5 + rnd() * 3.5, v = .4 + rnd() * .6, R = Math.ceil(r);
+    for (let j = -R; j <= R; j++) for (let i = -R; i <= R; i++) {
+      const q = 1 - (i * i + j * j) / (r * r);
+      if (q > 0) { const o = ((Math.floor(y + j) + S) % S) * S + (Math.floor(x + i) + S) % S; h[o] = Math.max(h[o], v * q); }
+    }
+  }
+  const at = (x, y) => h[((y + S) % S) * S + (x + S) % S];
+  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+    const o = (y * S + x) * 4, nx = (at(x - 1, y) - at(x + 1, y)) * .7, ny = (at(x, y - 1) - at(x, y + 1)) * .7, l = Math.hypot(nx, ny, 1);
+    d[o] = (nx / l * .5 + .5) * 255; d[o + 1] = (ny / l * .5 + .5) * 255; d[o + 2] = (1 / l * .5 + .5) * 255; d[o + 3] = 255;
+  }
+  return dataTex(S, S, d, { repeat: true });
+}
+
+// A part as it comes off the lathe: its outline as [radius, height, rounding] from the foot outward, up and in to the
+// axis, turned around y. No real edge is sharp: the rounding is what catches a line of light. Laid out in centimetres,
+// around and along the outline, so brushing and knurling have one scale on every part and run the way the tool did.
+function turned(line) {
+  const widest = Math.max(...line.map((p) => p[0])), around = Math.round(12 + 44 * Math.sqrt(widest));        // as round as its size can show
+  const dir = (a, b) => { const r = b[0] - a[0], y = b[1] - a[1], l = Math.hypot(r, y) || 1; return [r / l, y / l, l]; };
+  const pts = [], put = (r, y, n) => pts.push([Math.max(0, r), y, n]);
+  let cut = 0;
+  for (let i = 0; i < line.length - 1; i++) {
+    const a = line[i], b = line[i + 1], [r, y, len] = dir(a, b), n = [y, -r], next = line[i + 2], f = next ? b[2] || 0 : 0;
+    const end = f ? Math.min(f, len * .49, dir(b, next)[2] * .49) : 0;
+    put(a[0] + r * cut, a[1] + y * cut, n); put(b[0] - r * end, b[1] - y * end, n);
+    cut = end;
+    if (!end) continue;
+    const [r2, y2] = dir(b, next), m = [y2, -r2];
+    for (let k = 1; k < 4; k++) {
+      const t = k / 4, u = 1 - t, p = u * u, q = 2 * u * t, w = t * t, nn = [n[0] * u + m[0] * t, n[1] * u + m[1] * t], l = Math.hypot(...nn) || 1;
+      put((b[0] - r * end) * p + b[0] * q + (b[0] + r2 * end) * w, (b[1] - y * end) * p + b[1] * q + (b[1] + y2 * end) * w, [nn[0] / l, nn[1] / l]);
+    }
+  }
+  const cm = BRUSH_CM * Math.max(1, Math.round(2 * Math.PI * widest / BRUSH_CM));     // whole tiles: no seam
+  const pos = [], nor = [], tan = [], uv = [], idx = [], W = around + 1;
+  let v = 0;
+  pts.forEach(([r, y, n], j) => {
+    if (j) v += Math.hypot(r - pts[j - 1][0], y - pts[j - 1][1]);
+    for (let i = 0; i <= around; i++) {
+      const a = i / around * 2 * Math.PI, c = Math.cos(a), s = Math.sin(a), o = j * W + i;
+      pos.push(r * c, y, r * s); nor.push(n[0] * c, n[1], n[0] * s); tan.push(-s, 0, c, -1); uv.push(i / around * cm, v);
+      if (j && i < around) idx.push(o - W, o, o - W + 1, o - W + 1, o, o + 1);
+    }
+  });
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  g.setAttribute('tangent', new THREE.Float32BufferAttribute(tan, 4));             // the way the tool ran: worked out per triangle, a highlight falls into wedges
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); g.setIndex(idx);
+  return g;
 }
 
 // Strobe dots around the platter rim (color map: light metal with darker raised dots, two rows).
@@ -570,18 +801,18 @@ function analyseRoom({ image, flipY }) {
 // floor, and an inverse tone curve gives windows, lamps and fire back their real intensity. The studio's is a panorama and
 // only turned. `fill` adds the overhead softbox and the light from behind, neither of which casts a shadow, for the
 // tiers that do without them as lights. Every one has the same size: three builds that size into every shader, and another would compile the whole deck again.
-function skyPicture(renderer, pmrem, { map, turn = null, fill = null }) {
+function skyPicture(renderer, pmrem, { map, turn = null, fill = null, flip = false }) {
   const W = 1024, target = new THREE.WebGLRenderTarget(W, W / 2, { type: THREE.HalfFloatType, depthBuffer: false });
   target.texture.mapping = THREE.EquirectangularReflectionMapping;
   const pass = new FullScreenQuad(new THREE.ShaderMaterial({
     uniforms: { map: { value: map }, turn: { value: (turn || 0) / (2 * Math.PI) }, boxAt: { value: BOX.at },
       box: { value: fill?.box || new THREE.Vector3() }, back: { value: fill?.back || new THREE.Vector3() }, backAt: { value: fill?.backAt || BOX.at } },
-    defines: turn == null ? { PHOTO: 1 } : {},
+    defines: turn == null ? { PHOTO: 1, FLIP: flip ? 1 : 0 } : {},
     vertexShader: QUAD_VS,
     fragmentShader: `uniform sampler2D map; uniform float turn; uniform vec3 box, boxAt, back, backAt; varying vec2 vUv;
       void main() {
         #ifdef PHOTO
-          float y = 1. - vUv.y, u = 1. - abs(1. - 2. * vUv.x);
+          float y = 1. - vUv.y, u = FLIP == 1 ? abs(1. - 2. * vUv.x) : 1. - abs(1. - 2. * vUv.x);
           vec3 c = texture2D(map, vec2(u, 1. - clamp((y - .18) / .6, .01, .99)), 1.6).rgb;     // a little soft
           // walls stay as photographed (a little under, so black vinyl stays black); only the light
           // sources are expanded, up to 8x, which is what makes chrome and lacquer read as lit by them
@@ -593,13 +824,15 @@ function skyPicture(renderer, pmrem, { map, turn = null, fill = null }) {
           float fade = y < .18 ? .22 + .5 * y / .18 : y > .78 ? .3 + .4 * (1. - (y - .78) / .22) : 1.;
           c *= .7 * fade * (1. + 7. * e);
         #else
-          vec3 c = texture2D(map, vec2(vUv.x + turn, vUv.y)).rgb;
+          // the plain room is a sweep of cream paper: from the horizon down the deck mirrors that, not the studio's dark floor
+          vec3 c = mix(vec3(.5, .465, .41), texture2D(map, vec2(vUv.x + turn, vUv.y)).rgb, smoothstep(.42, .53, vUv.y));
         #endif
         float phi = (vUv.x - .5) * 6.2831853, th = (vUv.y - .5) * 3.1415927;
         vec3 dir = vec3(cos(th) * cos(phi), sin(th), cos(th) * sin(phi)), n = normalize(boxAt);
         vec3 right = normalize(cross(vec3(0., 1., 0.), n)), hit = dir * length(boxAt) / max(dot(dir, n), 1e-3) - boxAt;
         vec2 off = abs(vec2(dot(hit, right), dot(hit, cross(n, right)))) - vec2(${BOX.w / 2}., ${BOX.h / 2}.);
-        c += box * step(0., dot(dir, n)) * (1. - smoothstep(-3., 3., off.x)) * (1. - smoothstep(-3., 3., off.y));
+        vec2 in01 = 1. + off / vec2(${BOX.w / 2}., ${BOX.h / 2}.);
+        c += box * step(0., dot(dir, n)) * (1. - smoothstep(-3., 3., off.x)) * (1. - smoothstep(-3., 3., off.y)) * (1.3 - .7 * smoothstep(0., 1.2, length(in01)));   // brightest in the middle
         c += back * smoothstep(.72, 1., dot(dir, normalize(backAt)));
         gl_FragColor = vec4(c, 1.);
       }`,
@@ -613,7 +846,7 @@ function skyPicture(renderer, pmrem, { map, turn = null, fill = null }) {
 
 // the studio rig the deck was lit with before rooms had a say; also the plain backdrop's
 const STUDIO_RIG = {
-  key: new THREE.Color('#fff1df'), keyI: 1.9, keyPos: new THREE.Vector3(-48, 62, 30),
+  key: new THREE.Color('#fff1df'), keyI: 2.3, keyPos: new THREE.Vector3(-48, 62, 30),
   rim: new THREE.Color('#dfe8ff'), rimI: .55, rimPos: new THREE.Vector3(40, 45, -50),
   box: new THREE.Color('#fff4e6'), boxI: 4.2, env: .9, flicker: 0,
   sun: new THREE.Color('#ffd9a8'), sunI: 0, sunPos: new THREE.Vector3(-80, 60, 10),
@@ -661,24 +894,19 @@ function goboTexture(kind) {
   return t;
 }
 
-// Warm, contrasty room used only for reflections: dark walls, a big softbox overhead,
-// a window strip on the left and a small lamp behind. Metals need this contrast to read as metal.
-function reflectionRoom() {
-  const scene = new THREE.Scene();
-  const room = new THREE.Mesh(new THREE.BoxGeometry(60, 30, 60), new THREE.MeshBasicMaterial({ color: '#2b241e', side: THREE.BackSide }));
-  room.position.y = 10;
-  scene.add(room);
-  const floor = new THREE.Mesh(new THREE.PlaneGeometry(60, 60), new THREE.MeshBasicMaterial({ color: '#16120f' }));
-  floor.rotation.x = -Math.PI / 2; floor.position.y = -4.9; scene.add(floor);
-  const panel = (w, h, color, pos, look) => {
-    const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide }));
-    m.position.set(...pos); m.lookAt(...look); scene.add(m);
-  };
-  panel(22, 14, new THREE.Color('#fff2e0').multiplyScalar(5), [-4, 24.8, 4], [-4, 0, 4]);      // softbox
-  panel(3, 16, new THREE.Color('#e8eefc').multiplyScalar(2.2), [-29.8, 8, 0], [0, 8, 0]);      // window strip
-  panel(26, 2.5, new THREE.Color('#ffe2bc').multiplyScalar(1.4), [0, 4, -29.8], [0, 4, 0]);    // low warm band behind
-  panel(4, 4, new THREE.Color('#ffc98a').multiplyScalar(3), [22, 12, -22], [0, 0, 0]);         // lamp
-  return scene;
+// The studio in a few strokes, for the first moments and for when the photograph does not arrive: dim warm walls, a tall
+// window where the key light stands and a low lamp across from it. Metal needs that contrast to read as metal.
+function drawnStudio() {
+  const W = 128, H = 64, half = THREE.DataUtils.toHalfFloat, data = new Uint16Array(W * H * 4);
+  const spot = (x, y, at, up, w, h) => { const dx = ((x - at + 1.5) % 1) - .5; return Math.exp(-((dx / w) ** 2) - ((y - up) / h) ** 2); };
+  for (let i = 0; i < W * H; i++) {
+    const x = (i % W + .5) / W, y = (Math.floor(i / W) + .5) / H;
+    const wall = .1 + .22 * y, window = 7 * spot(x, y, .736, .72, .05, .11), lamp = 2.2 * spot(x, y, .2, .6, .035, .06);
+    [wall * 1.08 + window + lamp, wall + window * .97 + lamp * .8, wall * .88 + window * .9 + lamp * .52, 1].forEach((v, k) => { data[i * 4 + k] = half(v); });
+  }
+  const t = new THREE.DataTexture(data, W, H, THREE.RGBAFormat, THREE.HalfFloatType);
+  t.wrapS = THREE.RepeatWrapping; t.magFilter = t.minFilter = THREE.LinearFilter; t.needsUpdate = true;
+  return t;
 }
 
 // Linear brushing for flat machined parts: strokes of limited length along u, close in roughness to their
@@ -749,6 +977,29 @@ function glowTexture() {
   return new THREE.CanvasTexture(cv);
 }
 
+// honed stone or poured concrete from near: clouds, fine speckle and a few open pits
+function stoneGrain() {
+  const S = 512, d = new Uint8Array(S * S * 4), tab = new Float32Array(4096);
+  let s = 17;
+  const rnd = () => (s = (s * 16807) % 2147483647) / 2147483647;
+  for (let i = 0; i < 4096; i++) tab[i] = rnd();
+  const noise = (x, y, m) => { const i = Math.floor(x), j = Math.floor(y), a = smooth(x - i), b = smooth(y - j), t = (u, v) => tab[((u % m) * 57 + (v % m) * 131 + m * 7) & 4095]; return (t(i, j) * (1 - a) + t(i + 1, j) * a) * (1 - b) + (t(i, j + 1) * (1 - a) + t(i + 1, j + 1) * a) * b; };
+  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+    let v = 0, w = 0;
+    for (const [m, k] of [[9, 1], [23, .8], [61, .7], [170, .9]]) { v += k * noise(x / S * m, y / S * m, m); w += k; }
+    const pit = noise(x / S * 90, y / S * 90, 90) > .93 ? .35 : 0, g = 255 * Math.max(0, .5 + (v / w - .5) * 1.1 - pit);
+    d.set([g, g, g, 255], (y * S + x) * 4);
+  }
+  return dataTex(S, S, d, { repeat: true });
+}
+
+// an indicator's light behind its dome, from the top down to the rim
+function domeGlow() {
+  const d = new Uint8Array(32 * 4);
+  for (let i = 0; i < 32; i++) { const t = i / 31, v = 255 * (.12 + .88 * smooth(Math.max(0, Math.min(1, (t - .08) / .8)))); d.set([v, v, v, 255], i * 4); }
+  return dataTex(1, 32, d, { srgb: true });
+}
+
 // The plinth's veneer in centimetres, folded over the edges the way it is cut and wrapped on a real one: the
 // top's grain runs on down the front, the back and the sides at the same scale.
 function veneerUV(geo, w, h, d, r) {
@@ -761,6 +1012,15 @@ function veneerUV(geo, w, h, d, r) {
     else if (side === 4) uv.setXY(i, x, -Z - down);
     else if (side === 5) uv.setXY(i, x, Z + down);
     else uv.setXY(i, x, -z);
+  }
+  return geo;
+}
+// a disc cut from a sheet: the sheet's pattern runs over its top, and round its edge at the same scale
+function discUV(geo, cm = 30) {
+  const p = geo.attributes.position, n = geo.attributes.normal, uv = geo.attributes.uv;
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i), z = p.getZ(i);
+    if (Math.abs(n.getY(i)) > .5) uv.setXY(i, x / cm + .5, -z / cm + .5); else uv.setXY(i, uv.getX(i) * Math.round(2 * Math.PI * Math.hypot(x, z) / cm), p.getY(i) / cm);
   }
   return geo;
 }
@@ -800,7 +1060,7 @@ function fuse(root) {
     for (const c of o.children) {
       if (c.userData.live) continue;
       if (c.isMesh) {
-        const key = [c.material.uuid, c.castShadow, c.receiveShadow, c.renderOrder, c.userData.act || '', far(c)].join();
+        const key = [c.material.uuid, c.castShadow, c.receiveShadow, c.renderOrder, c.userData.act || '', far(c), Object.keys(c.geometry.attributes).sort()].join();
         sets.has(key) ? sets.get(key).push(c) : sets.set(key, [c]);
       }
       walk(c);
@@ -824,6 +1084,22 @@ function fuse(root) {
     }
     root.add(one);
   }
+}
+
+// No sprayed lacquer is a perfect mirror: it lies in shallow waves a few millimetres long, which is what makes a
+// reflection in it look wet and not computed. Tiles.
+function lacquerWaves() {
+  const S = 256, d = new Uint8Array(S * S * 4), waves = [];
+  let s = 13;
+  const rnd = () => (s = (s * 16807) % 2147483647) / 2147483647;
+  for (let i = 0; i < 26; i++) { const a = rnd() * 6.283, f = 5 + rnd() * 13; waves.push([Math.round(Math.cos(a) * f), Math.round(Math.sin(a) * f), rnd() * 6.283]); }
+  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+    let nx = 0, ny = 0;
+    for (const [fx, fy, p] of waves) { const c = Math.cos(6.283185 * (fx * x + fy * y) / S + p) / 26; nx += c * fx; ny += c * fy; }
+    d.set([(nx * .1 + .5) * 255, (ny * .1 + .5) * 255, 255, 255], (y * S + x) * 4);
+  }
+  const t = dataTex(S, S, d, { repeat: true }); t.repeat.setScalar(1 / 9);
+  return t;
 }
 
 // Fine swirl marks and hairline scratches in a clear coat (values multiply clearcoatRoughness).
@@ -1004,40 +1280,65 @@ async function printLabel({ art, artFallback, title, artist, rpm }) {
   return { texture: t, color, img };
 }
 
+// Uncoated paper pressed into the vinyl: its tooth and a few fibres, the ring the stamper leaves, an edge that dips.
+function labelRelief() {
+  const S = 768, h = new Float32Array(S * S), d = new Uint8Array(S * S * 4), c = S / 2;
+  let s = 9;
+  const rnd = () => (s = (s * 16807) % 2147483647) / 2147483647;
+  for (let i = 0; i < S * S; i++) h[i] = rnd() * .5;
+  for (let k = 0; k < 2600; k++) {
+    let x = rnd() * S, y = rnd() * S, a = rnd() * 6.283; const n = 6 + rnd() * 16, v = rnd() * .9;
+    for (let i = 0; i < n; i++) { const o = (Math.floor(y + S) % S) * S + Math.floor(x + S) % S; h[o] += v; x += Math.cos(a); y += Math.sin(a); a += (rnd() - .5) * .5; }
+  }
+  const at = (x, y) => { x = Math.max(0, Math.min(S - 1, x)); y = Math.max(0, Math.min(S - 1, y)); const r = Math.hypot(x - c, y - c) / c; return h[y * S + x] - 5 * Math.exp(-(((r - .72) / .008) ** 2)) - 14 * smooth(Math.max(0, Math.min(1, (r - .95) / .05))); };
+  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+    const nx = (at(x - 1, y) - at(x + 1, y)) * .16, ny = (at(x, y - 1) - at(x, y + 1)) * .16, l = Math.hypot(nx, ny, 1);
+    d.set([(nx / l * .5 + .5) * 255, (ny / l * .5 + .5) * 255, (1 / l * .5 + .5) * 255, 255], (y * S + x) * 4);
+  }
+  const t = dataTex(S, S, d); t.anisotropy = 8;
+  return t;
+}
+
 // ---------- record color maps for patterned pressings ----------
-function pressingMap(v, img) {
-  const S = 1024, cv = document.createElement('canvas'); cv.width = cv.height = S;
+// `ready` is called when a pattern that is worked out elsewhere has arrived.
+function pressingMap(v, img, ready) {
+  if (v.kind === 'marble') {
+    const t = dataTex(1, 1, new Uint8Array([...[1, 3, 5].map((k) => parseInt(v.colors[1].slice(k, k + 2), 16)), 255]), { srgb: true });
+    inWorker(marbleMap, { size: 1280, colors: v.colors }).then(({ size, d }) => { t.dispose(); t.image = { data: d, width: size, height: size }; t.anisotropy = 8; t.needsUpdate = true; ready(); });
+    return t;
+  }
+  const S = v.kind === 'splatter' ? 2048 : 1024, cv = document.createElement('canvas'); cv.width = cv.height = S;
   const g = cv.getContext('2d');
   if (v.kind === 'picture' && img) {
     drawCover(g, img, 0, 0, S);
-  } else if (v.kind === 'marble') {
-    const [a, b, c] = v.colors;
-    g.fillStyle = a; g.fillRect(0, 0, S, S);
-    let s = 3;
-    const rnd = () => (s = (s * 16807) % 2147483647) / 2147483647;
-    g.filter = 'blur(6px)';
-    for (let i = 0; i < 140; i++) {
-      g.strokeStyle = [b, c, a][i % 3]; g.globalAlpha = .35 + rnd() * .5; g.lineWidth = 6 + rnd() * 40;
-      g.beginPath(); let x = rnd() * S, y = rnd() * S; g.moveTo(x, y);
-      for (let k = 0; k < 6; k++) { x += (rnd() - .5) * 360; y += (rnd() - .5) * 360; g.quadraticCurveTo(x + (rnd() - .5) * 200, y + (rnd() - .5) * 200, x, y); }
-      g.stroke();
-    }
-    g.filter = 'none'; g.globalAlpha = 1;
   } else if (v.kind === 'splatter') {
+    // Chips of coloured vinyl thrown on the biscuit: the press squeezes them outward, so each is drawn out from the middle, ragged, the more
+    // so the further out it lies, with a few crumbs shed beyond it
     g.fillStyle = v.color; g.fillRect(0, 0, S, S);
     let s = 11;
     const rnd = () => (s = (s * 16807) % 2147483647) / 2147483647;
-    for (let i = 0; i < 260; i++) {
-      g.fillStyle = v.colors[i % v.colors.length]; g.globalAlpha = .85;
-      const x = rnd() * S, y = rnd() * S, r = Math.pow(rnd(), 3) * 26 + 2;
-      g.beginPath(); g.ellipse(x, y, r, r * (.6 + rnd() * .6), rnd() * 3, 0, Math.PI * 2); g.fill();
+    const chip = (len, wide) => {
+      const n = 18, pts = [];
+      for (let i = 0; i < n; i++) { const a = i / n * 6.2831853, k = .74 + rnd() * .42; pts.push([Math.cos(a) * len * k * (Math.cos(a) > 0 ? 1.25 : 1), Math.sin(a) * wide * k]); }
+      const mid = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+      g.beginPath(); g.moveTo(...mid(pts[n - 1], pts[0]));
+      for (let i = 0; i < n; i++) g.quadraticCurveTo(...pts[i], ...mid(pts[i], pts[(i + 1) % n]));
+      g.fill();
+    };
+    for (let i = 0; i < 330; i++) {
+      const a = rnd() * 6.2831853, R = Math.sqrt(.1 + .9 * rnd()) * S / 2, r = rnd() ** 3.2 * 44 + 2.5, out = R / (S / 2), len = r * (1 + out * (.8 + rnd() * 2.2));
+      g.fillStyle = v.colors[i % v.colors.length]; g.globalAlpha = .9 + rnd() * .1;
+      g.save(); g.translate(S / 2, S / 2); g.rotate(a); g.translate(R, 0); g.rotate((rnd() - .5) * .5);
+      chip(len, r * (.55 + rnd() * .4));
+      if (r > 9) for (let k = 0; k < 2 + rnd() * 5; k++) { g.save(); g.translate(len * (1.25 + rnd() * 1.6), (rnd() - .5) * r * 2.2); const q = 1.2 + rnd() * r * .14; chip(q * 2, q); g.restore(); }
+      g.restore();
     }
     g.globalAlpha = 1;
   } else {
     return null;
   }
   const t = new THREE.CanvasTexture(cv);
-  t.colorSpace = THREE.SRGBColorSpace;
+  t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
   return t;
 }
 
@@ -1074,9 +1375,10 @@ export class Turntable {
     this.dragArm = null;
     this.pointer = { x: 0, y: 0, tx: 0, ty: 0 };
     this.region = null; this.regionTarget = null;
-    this.drift = { x: 0, y: 0 };
+    this.drift = { x: 0, y: 0 }; this.sway = { x: 0, y: 0 };
+    this.away = 0; this.side = 1;          // side: 1 with the panel on the left, -1 on the right; the deck turns toward it
 
-    // no multisampling on the page's own buffer: antialiasing happens in the composer (MSAA on its
+    // no multisampling on the page's own buffer: antialiasing happens on the way there (MSAA on the
     // scene buffer, or still-frame accumulation); a multisampled canvas only costs bandwidth
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, alpha: true, powerPreference: 'high-performance' });
     this.renderer.toneMapping = THREE.NeutralToneMapping;
@@ -1108,17 +1410,14 @@ export class Turntable {
     });
 
     this.camera = new THREE.PerspectiveCamera(24, 1, 30, 900);
-    // post: HDR scene buffer (multisampled where the tier affords it), cached ground-truth ambient
-    // occlusion, sRGB output; then still-frame accumulation and sharpening, each only when the tier and
-    // the moment need it
-    const rt = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: this.T.msaa });
-    this.composer = new EffectComposer(this.renderer, rt);
-    // three tone-maps a material only when it draws to the screen or to a headset's buffer. Marked as the
-    // latter, these get finished colours too, which is what lets multisampling smooth bright edges
-    for (const t of [this.composer.renderTarget1, this.composer.renderTarget2]) { t.isXRRenderTarget = true; t.texture.colorSpace = THREE.LinearSRGBColorSpace; }
-    this.composer.addPass(new RenderPass(this.scene, this.camera));
+    // The picture's way to the screen (see render()): the scene, multisampled; output, which lays on the ambient
+    // occlusion and encodes to sRGB; then still-frame accumulation and sharpening, each only when it has something to do.
+    this.sceneRT = finished(new THREE.WebGLRenderTarget(1, 1, { samples: this.T.msaa }));
+    this.sceneRT.texture.internalFormat = 'SRGB8_ALPHA8';
+    this.postRT = new THREE.WebGLRenderTarget(1, 1, { depthBuffer: false });
     this.ao = new GTAOPass(this.scene, this.camera, 1, 1);
-    this.ao.updateGtaoMaterial({ radius: 2.2, distanceExponent: 1.4, thickness: 1.2, scale: 1.15, samples: 16 });
+    // (thickness: how far in front a thing may be and still shade a point. Beyond it, an arm floating over the record would draw a halo round its outline)
+    this.ao.updateGtaoMaterial({ radius: 2.4, distanceExponent: 1.6, thickness: 2.6, distanceFallOff: .45, scale: 1.3, samples: 16 });
     this.ao.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 6, rings: 2, samples: 16 });
     // ambient occlusion is a soft, low-frequency term: its normal pass, sampling and denoise run at half
     // resolution and are upsampled in the blend. A quarter of the pixels, the same look.
@@ -1129,13 +1428,10 @@ export class Turntable {
     // treats them as solid surfaces and greys out their whole rectangle
     this.ao.overrideVisibility = () => { hide(); for (const o of [...this.noAO, ...this.halos]) o.visible = false; };
     this.cacheAO();
-    this.composer.addPass(this.ao);
-    this.output = new ShaderPass(OutputShader);
-    this.composer.addPass(this.output);
-    this.accum = new AccumPass();
-    this.sharpen = new ShaderPass(SharpenShader);
-    this.fxPass = new FxPass(this);
-    for (const pass of [this.accum, this.sharpen, this.fxPass]) { pass.enabled = false; this.composer.addPass(pass); }
+    this.output = quad(OutputShader.uniforms, OutputShader.fragmentShader);
+    this.accum = new Accumulator();
+    this.sharpen = quad(SharpenShader.uniforms, SharpenShader.fragmentShader);
+    this.copy = quad({ tDiffuse: { value: null } }, 'uniform sampler2D tDiffuse; varying vec2 vUv; void main() { gl_FragColor = texture2D(tDiffuse, vUv); }');
     this.textures = new Recent(8, (t) => t.dispose());
     // one-pixel stand-ins: a material that always has its maps keeps one shader through every body, mat and
     // pressing, instead of stopping to compile another when a picture arrives or goes
@@ -1143,6 +1439,7 @@ export class Turntable {
     this.WHITE = flat(255, 255, 255); this.FLAT = flat(128, 128, 255);
 
     this.mirrors = [new Mirror(TOP, 1), new Mirror(REC_TOP, 2)];      // the plinth's and the record's
+    this.shade = new SkyShade();
     this.buildLights();
     const t0 = performance.now();
     this.buildDeck();
@@ -1212,13 +1509,6 @@ export class Turntable {
   }
 
   buildLights() {
-    // a large overhead softbox gives the long, soft gradient reflections of studio product photography
-    RectAreaLightUniformsLib.init();
-    const box = new THREE.RectAreaLight('#fff4e6', 4.2, BOX.w, BOX.h);
-    box.position.copy(BOX.at);
-    box.lookAt(0, 0, 0);
-    this.scene.add(box);
-    this.softbox = box;
     const key = new THREE.DirectionalLight('#fff1df', 1.9);
     key.position.set(-48, 62, 30);
     key.target.position.set(0, 0, 0);
@@ -1231,14 +1521,9 @@ export class Turntable {
     key.shadow.normalBias = .03;
     this.scene.add(key, key.target);
     this.key = key;
-    const rim = new THREE.DirectionalLight('#dfe8ff', .55);
-    rim.position.set(40, 45, -50);
-    this.scene.add(rim);
-
     // the stylus lamp: a small warm spot on a pop-up post, aimed at the needle
-    this.lampLight = new THREE.SpotLight('#ffd2a1', 0, 70, .3, .8, 1.25);
+    this.lampLight = new THREE.SpotLight('#ffd2a1', 0, 36, .3, 1, .7);
     this.scene.add(this.lampLight, this.lampLight.target);
-    this.rim = rim;
     // a room's window light: a hard spot through a cookie (blinds, panes, leaves); off in most rooms
     const sun = new THREE.SpotLight('#ffd9a8', 0, 0, .5, .2, 0);
     sun.castShadow = true;
@@ -1256,23 +1541,23 @@ export class Turntable {
     this.rigTarget = cloneRig(STUDIO_RIG);
   }
 
-  // The studio's reflections: a drawn room at once, the photographed one when it has arrived. Built again
+  // The studio's reflections: a drawn one at once, the photographed one when it has arrived. Built again
   // after a lost graphics context, which takes everything that was rendered with it.
   buildEnvironments() {
     this.pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.scene.environment = this.pmrem.fromScene(reflectionRoom(), .02).texture;
-    if (this.studioSky) this.buildStudio();
+    this.buildStudio();
+    this.useEnvironment(this.studio);
   }
   buildStudio() {
     this.studio?.target.dispose(); this.studio?.drop();
-    this.studio = skyPicture(this.renderer, this.pmrem, { map: this.studioSky, turn: -1.1, fill: this.fillPicture(STUDIO_RIG) });   // brightest window upper left, like the key
+    this.studio = skyPicture(this.renderer, this.pmrem, { map: this.studioSky ||= drawnStudio(), turn: -1.1, fill: this.fillPicture(STUDIO_RIG) });   // brightest window upper left, like the key
   }
-  // The two fill lights as brightness in a picture, which the rig's `env` dims when it lights the deck. The
-  // back light becomes a wide soft glow (0.88 sr) that lays down as much light: a small source would stand as a
-  // patch in the clear coat.
+  // The two fill lights, a large softbox overhead and a cooler light from behind, as brightness in the picture the deck
+  // reflects, which the rig's `env` dims when it lights the deck. As lights of their own they would cast no shadow and
+  // flatten everything; as part of the surroundings they are held back wherever the sky is (see SkyShade). The back
+  // light is a wide soft glow (0.88 sr): a small source would stand as a patch in the clear coat.
   fillPicture(rig) {
-    if (this.T.fill) return null;
-    const as = (c, k) => new THREE.Vector3(c.r, c.g, c.b).multiplyScalar(k / rig.env);
+    const as = (c, k) => new THREE.Vector3(c.r, c.g, c.b).multiplyScalar(FILL_BOX * k / rig.env);
     return { box: as(rig.box, rig.boxI), back: as(rig.rim, rig.rimI / .88), backAt: rig.rimPos.clone() };
   }
 
@@ -1282,16 +1567,16 @@ export class Turntable {
     this.probeSoon(0);
   }
 
-  // every reflection again: after a lost context, or when the fill lights move between light and picture
+  // every reflection again, after a lost context
   relight() {
     this.roomEnv = null;
     if (this.room) this.setRoom(this.room);
   }
 
   // What the hardware mirrors. With only a picture of the room around it, chrome reads as tinted plastic: in a
-  // real room its lower half shows the deck it stands on. Two small stand-in scenes put the lit plinth, the
-  // platter, the record and its label under the room, one seen from over the record (for the arm), one from
-  // over the body (for the controls and the platter's rim), and become those parts' reflections.
+  // real room its lower half shows the deck it stands on. A small stand-in scene puts the lit plinth, the
+  // platter, the record and its label under the room, seen from over the record (for the arm), from over
+  // the body (for the controls and the platter's rim) and from the arm's bearing, and become those parts' reflections.
   probeSoon(ms = 120) { this.probeAt = Math.min(this.probeAt ?? Infinity, performance.now() + ms); }
 
   renderProbes() {
@@ -1299,9 +1584,9 @@ export class Turntable {
     if (!this.sky || !this.look) return;
     const r = this.rigTarget, up = (p) => p.y / p.length();
     // light falling on an upward surface, as three's lights would lay it there (softbox: 70 x 46 cm at 1 m)
-    const lit = new THREE.Color(r.env * .16, r.env * .16, r.env * .16);
+    const lit = new THREE.Color().setScalar(r.env * .16 * FILL);
     const light = (c, k) => { lit.r += c.r * k / Math.PI; lit.g += c.g * k / Math.PI; lit.b += c.b * k / Math.PI; };
-    light(r.key, r.keyI * up(r.keyPos)); light(r.rim, r.rimI * up(r.rimPos)); light(r.box, r.boxI * .3); light(r.sun, r.sunI * .4);
+    light(r.key, r.keyI * up(r.keyPos)); light(r.rim, r.rimI * up(r.rimPos) * FILL * FILL_BOX); light(r.box, r.boxI * .3 * FILL * FILL_BOX); light(r.sun, r.sunI * .4);
     const scene = new THREE.Scene(), all = [];
     const put = (geo, opts, tint, y, x = 0, z = 0) => {
       const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial(opts));
@@ -1321,13 +1606,13 @@ export class Turntable {
     put(flatDisc(REC.r), { map: this.recMat.map?.image ? this.recMat.map : null, color: this.recMat.color }, lit.clone().addScalar(.02), REC_TOP, C.x, C.z);
     put(flatDisc(REC.label), { map: this.labelMat.map, color: '#ffffff' }, lit, REC_TOP + .05, C.x, C.z);
     const old = this.probes;
-    this.probes = [[2, REC_TOP + 1.9, 1.5], [17.4, TOP + 1.6, 7]].map(([x, y, z]) => {
+    this.probes = [[2, REC_TOP + 1.9, 1.5], [17.4, TOP + 1.6, 7], [PIV.x, TOP + 3.4, PIV.z + 1.5]].map(([x, y, z]) => {
       scene.position.set(-x, -y, -z); dome.position.set(x, y, z);
       return this.pmrem.fromScene(scene, 0, .1, 1000);
     });
     for (const m of all) { m.geometry.dispose(); m.material.dispose(); }
-    for (const m of this.armMats) m.envMap = this.probes[0].texture;
-    for (const m of this.metalMats) if (!this.armMats.includes(m)) m.envMap = this.probes[1].texture;
+    const { arm, base } = this.metalSets;
+    for (const m of this.metalMats) m.envMap = this.probes[arm.includes(m) ? 0 : base.includes(m) ? 2 : 1].texture;
     if (!old) this.fresh = true;
     old?.forEach((t) => t.dispose());
     this.touch();
@@ -1341,7 +1626,7 @@ export class Turntable {
     this.gpuTimer = new GpuTimer(this.renderer.getContext());
     this.buildEnvironments();
     this.relight();
-    this.aoDirty = true; this.accum.reset(); this.fxPass.frame = null;
+    this.aoDirty = true; this.accum.reset(); this.picture0 = null;
     this.touch();
     this.warmed.clear();
     this.born = performance.now();
@@ -1359,18 +1644,9 @@ export class Turntable {
   applyQuality() {
     const name = this.quality === 'auto' ? this.tierAuto : this.quality, T = TIERS[name];
     this.tier = name; this.T = T;
-    for (const t of [this.composer.renderTarget1, this.composer.renderTarget2]) {
-      if (t.samples !== T.msaa) { t.samples = T.msaa; t.dispose(); }
-    }
+    if (this.sceneRT.samples !== T.msaa) { this.sceneRT.samples = T.msaa; this.sceneRT.dispose(); }
     this.ao.enabled = T.ao; this.aoDirty = true;
-    if (!T.ao) for (const m of this.mirrors) m.u.uMirrorOn.value = 0;
-    if (this.softbox.visible !== T.fill) {
-      this.softbox.visible = this.rim.visible = T.fill;
-      for (const { target, drop } of this.roomEnvs.values()) { target.dispose(); drop(); }
-      this.roomEnvs.clear();
-      if (this.studioSky) this.buildStudio();
-      this.relight();
-    }
+    if (!T.ao) for (const m of [...this.mirrors, this.tableMirror]) m.u.uMirrorOn.value = 0;
     for (const [light, size] of [[this.key, T.key], [this.lampLight, T.lamp], [this.sun, T.sun]]) {
       if (light.shadow.mapSize.x === size) continue;
       light.shadow.mapSize.set(size, size);
@@ -1395,20 +1671,18 @@ export class Turntable {
     this.onScale?.();
   }
 
-  // The light tier drops clearcoat, anisotropy and sheen: each is another lobe in every pixel's
-  // lighting. The record keeps its anisotropy; its two highlight wedges are what make it a record.
+  // The light tier drops clearcoat, anisotropy and sheen from the surfaces that fill the screen: each is another lobe
+  // in every pixel's lighting. Dials, buttons and the arm are few pixels, and flat paint without them; the
+  // record keeps its anisotropy, its two highlight wedges are what make it a record.
   applyTierMaterials() {
     const full = this.T.full;
-    this.scene.traverse((o) => {
-      for (const m of o.material ? [].concat(o.material) : []) {
-        if (!m.isMeshPhysicalMaterial || m === this.recMat) continue;
-        const u = m.userData;
-        if (!full && !u.full && (m.clearcoat || m.anisotropy || m.sheen)) {
-          u.full = { clearcoat: m.clearcoat, anisotropy: m.anisotropy, sheen: m.sheen };
-          m.clearcoat = 0; m.anisotropy = 0; m.sheen = 0;
-        } else if (full && u.full) { Object.assign(m, u.full); delete u.full; }
-      }
-    });
+    for (const m of [this.bodyMat, this.matMat, this.labelMat]) {
+      const u = m.userData;
+      if (!full && !u.full && (m.clearcoat || m.anisotropy || m.sheen)) {
+        u.full = { clearcoat: m.clearcoat, anisotropy: m.anisotropy, sheen: m.sheen };
+        m.clearcoat = 0; m.anisotropy = 0; m.sheen = 0;
+      } else if (full && u.full) { Object.assign(m, u.full); delete u.full; }
+    }
   }
 
   // Shaders compile in the driver's own threads where the browser offers it, and the first use of one that is not
@@ -1418,7 +1692,7 @@ export class Turntable {
   compile(sunOn = this.sun.visible, wait = true) {
     const r = this.renderer, was = r.getRenderTarget(), { visible, map } = this.sun;
     this.sun.visible = sunOn; this.sun.map = map || (sunOn ? this.gobo('blinds') : null);
-    r.setRenderTarget(this.composer.readBuffer);
+    r.setRenderTarget(this.sceneRT);
     try {
       r.compile(this.scene, this.camera);
       // and the two long ones of the occlusion
@@ -1487,7 +1761,6 @@ export class Turntable {
   cacheAO() {
     const ao = this.ao, full = ao.render.bind(ao), size = ao.setSize.bind(ao);
     ao.output = GTAOPass.OUTPUT.Off;
-    ao.needsSwap = false;
     ao.render = (...args) => { if (this.aoDirty) { this.aoDirty = false; this.stats.ao++; full(...args); } };
     ao.setSize = (w, h) => { size(w, h); this.aoDirty = true; };
   }
@@ -1515,8 +1788,9 @@ export class Turntable {
     const last = this.aoSig, now = performance.now();
     const dp = last ? Math.max(...parts.map((v, i) => Math.abs(v - last.parts[i]))) : Infinity;
     const dv = this.viewShift(last?.view);
-    const big = dp > .3 || dv > 2, small = dp > .05 || dv > .5;
-    if (big || (small && now - (this.aoAt || 0) > 250)) {
+    const big = dp > .3 || dv > 2, small = dp > .12 || dv > .5;
+    // (a small step can wait for a frame in which nothing else is redrawn)
+    if (big || (small && now - (this.aoAt || 0) > 250 && !this.key.shadow.needsUpdate && !this.shadeDirty)) {
       this.aoDirty = true; this.aoAt = now;
       this.aoSig = { parts, view: this.viewSig() };
     }
@@ -1528,7 +1802,8 @@ export class Turntable {
   // multipliers), how deep the main shadow is (shade), and a hard
   // window light through blinds, panes or leaves (gobo, sun colour, sunI, sunAt [x, y, z]).
   setRoom(room) {
-    this.room = room; this.roomId = room.id;
+    this.room = room; this.roomId = room.id + (room.flip ? ':flip' : '');
+    this.side = room.flip ? -1 : 1;
     this.settle(1500);
     this.touch();
     const L = room.light || {}, flicker = L.flicker || 0;
@@ -1539,7 +1814,7 @@ export class Turntable {
       t.sunI = L.gobo ? (L.sunI ?? 2.6) : 0;
       if (!L.gobo) return;
       t.sun.set(L.sun || '#ffd9a8');
-      t.sunPos.set(...(L.sunAt || [-80, 60, 10]));
+      t.sunPos.set(...(L.sunAt || [-80, 60, 10])); t.sunPos.x *= this.side;
       this.sun.map = this.gobo(L.gobo);
     };
     sunlight();                            // known at once; the rest waits for the photo
@@ -1556,14 +1831,14 @@ export class Turntable {
       this.roomEnv = null;
       Object.assign(this.rigTarget, cloneRig(STUDIO_RIG), { flicker });
       tune();
-      if (this.studio) this.useEnvironment(this.studio);
+      this.useEnvironment(this.studio);
       return;
     }
     const light = (a) => {
       const white = new THREE.Color(1, 1, 1), B = Math.sqrt(a.brightness);
       Object.assign(this.rigTarget, {
         key: white.clone().lerp(a.light, .34),
-        keyI: Math.max(1.25, Math.min(2.5, 1 + 2.6 * B)),
+        keyI: Math.max(1.6, Math.min(3, 1.3 + 2.9 * B)),
         keyPos: new THREE.Vector3(-58 + 116 * a.side, 52 + 18 * (1 - a.height), 26),
         rim: white.clone().lerp(a.light, .6),
         rimI: Math.max(.35, Math.min(1.3, .25 + a.peak * .9)),
@@ -1577,16 +1852,17 @@ export class Turntable {
       tune();
     };
     const use = (env) => { this.roomEnv = env.target.texture; this.useEnvironment(env); };
-    const cached = this.roomEnvs.get(room.id);
+    const cached = this.roomEnvs.get(this.roomId), id = this.roomId;
     if (cached) { light(cached.a); use(cached); return; }
     const photo = this.picture(room.img);
     photo.loaded.then((ok) => {
       const make = () => {
-        if (!ok || this.roomId !== room.id) return;                             // another room was picked meanwhile
+        if (!ok || this.roomId !== id) return;                             // another room was picked meanwhile
         const a = analyseRoom(photo);
+        if (room.flip) a.side = 1 - a.side;
         light(a);
-        const env = { ...skyPicture(this.renderer, this.pmrem, { map: photo, fill: this.fillPicture(this.rigTarget) }), a };
-        this.roomEnvs.set(room.id, env);
+        const env = { ...skyPicture(this.renderer, this.pmrem, { map: photo, flip: room.flip, fill: this.fillPicture(this.rigTarget) }), a };
+        this.roomEnvs.set(id, env);
         this.forget(photo);
         use(env);
       };
@@ -1614,11 +1890,10 @@ export class Turntable {
     // fire never burns steady: three slow, incommensurate waves, a few percent deep
     const ts = performance.now() / 1000;
     const fl = 1 + r.flicker * (.05 * Math.sin(ts * 7.3) + .035 * Math.sin(ts * 12.9 + 1.7) + .03 * Math.sin(ts * 2.3 + .4));
-    this.key.color.copy(r.key); this.key.intensity = r.keyI * fl; this.key.position.copy(r.keyPos);
-    this.rim.color.copy(r.rim); this.rim.intensity = r.rimI; this.rim.position.copy(r.rimPos);
-    this.softbox.color.copy(r.box); this.softbox.intensity = r.boxI * (1 + (fl - 1) * .5);
+    this.key.color.copy(r.key); this.key.intensity = r.keyI * fl; this.key.position.copy(r.keyPos); this.key.position.z += 34 * (this.away || 0);          // seen level, the lamp stands more behind the viewer
+    this.floorShadow.position.x = -4.4 * r.keyPos.x / r.keyPos.y; this.floorShadow.position.z = -2.6 * r.keyPos.z / r.keyPos.y;   // away from the light
     this.sun.color.copy(r.sun); this.sun.intensity = r.sunI; this.sun.position.copy(r.sunPos);
-    this.scene.environmentIntensity = r.env;
+    this.scene.environmentIntensity = r.env * (1 + (fl - 1) * .5) * (1 + .3 * (this.away || 0));
   }
 
   buildDeck() {
@@ -1626,6 +1901,7 @@ export class Turntable {
     this.scene.add(deck);
     this.deck = deck;
     this.halos = [];
+    this.silkMats = []; this.engraveMats = [];
     const metal = this.metalMat = new THREE.MeshPhysicalMaterial({ metalness: 1, roughness: .22, color: '#e9e9ec' });
     this.metalMats = [metal];
     const chrome = new THREE.MeshPhysicalMaterial({ metalness: 1, roughness: .07, color: '#f2f2f4' });
@@ -1633,6 +1909,16 @@ export class Turntable {
     this.metalMats.push(chrome);
     const darkSatin = new THREE.MeshPhysicalMaterial({ color: '#111112', roughness: .55, metalness: .2, clearcoat: .3, clearcoatRoughness: .4 });
     const rubber = new THREE.MeshPhysicalMaterial({ color: '#0e0e0f', roughness: .92 });
+    // the hardware's surfaces: brushed and knurled metal, black powder coat, the white of an index line
+    const br = brushedMaps(), kn = knurlMaps();
+    const brushed = this.brushedMat = new THREE.MeshPhysicalMaterial({ metalness: 1, roughness: 1, roughnessMap: br.rough, normalMap: br.normal, normalScale: new THREE.Vector2(.3, .3), anisotropy: .62, anisotropyRotation: Math.PI / 2 });
+    brushed.userData.brushed = true;
+    const knurled = this.knurledMat = new THREE.MeshPhysicalMaterial({ metalness: 1, roughness: .44, map: kn.tone, normalMap: kn.normal, normalScale: new THREE.Vector2(.75, .75) });
+    knurled.userData.rough = .44;
+    this.metalMats.push(brushed, knurled);
+    const powder = this.powderMat = new THREE.MeshPhysicalMaterial({ color: '#17171a', roughness: .56, normalMap: powderNormal(), normalScale: new THREE.Vector2(.5, .5) });
+    this.indexMat = new THREE.MeshPhysicalMaterial({ color: '#f1ede4', roughness: .5 });
+    this.holeMat = new THREE.MeshBasicMaterial({ color: '#020202' });      // looking into a slot
     const add = (mesh, parent = deck) => { mesh.castShadow = true; mesh.receiveShadow = true; parent.add(mesh); return mesh; };
 
     // the deck sits over a photograph, not a modelled floor: a hard cast shadow on an invisible plane
@@ -1641,22 +1927,35 @@ export class Turntable {
     this.noAO = this.noAO || [];
     const castMap = contactShadow(44, 16), contactMap = contactShadow();
     const cast = new THREE.Mesh(new THREE.PlaneGeometry(...castMap.userData.size), new THREE.MeshBasicMaterial({ map: castMap, transparent: true, opacity: .42, depthWrite: false }));
-    cast.rotation.x = -Math.PI / 2; cast.position.set(3.4, .01, -1.2); this.scene.add(cast);
+    cast.rotation.x = -Math.PI / 2; cast.position.y = .01; this.scene.add(cast);
     const contact = new THREE.Mesh(new THREE.PlaneGeometry(...contactMap.userData.size), new THREE.MeshBasicMaterial({ map: contactMap, transparent: true, opacity: .68, depthWrite: false }));
     contact.rotation.x = -Math.PI / 2; contact.position.y = .02; this.scene.add(contact);
     this.noAO.push(cast, contact);
+    this.floorShadow = cast; this.soft = [[cast, .42], [contact, .68]];
+    // The table itself, for the shadow maps alone: these blur depth, and beside the deck's edge an endless drop would blur in
+    // and wipe the shadows out in a ragged line.
+    const table = new THREE.Mesh(new THREE.PlaneGeometry(130, 130).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false }));
+    table.castShadow = true; table.renderOrder = 9; this.scene.add(table); this.noAO.push(table);
 
     // plinth on a recessed dark base, with isolation feet
     // (brushing runs left to right and stretches highlights across itself)
-    this.bodyMat = new THREE.MeshPhysicalMaterial({ color: '#ffffff', anisotropyRotation: Math.PI / 2 });
+    this.bodyMat = new THREE.MeshPhysicalMaterial({ color: '#ffffff', anisotropyRotation: Math.PI / 2, clearcoatNormalMap: lacquerWaves(), clearcoatNormalScale: new THREE.Vector2(.006, .006) });
+    this.woodU = { uPore: { value: br.rough }, uWood: { value: 0 } };
     this.bodyMat.onBeforeCompile = (sh) => {
-      Object.assign(sh.uniforms, this.mirrors[0].u);
-      sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>${MIRROR_GLSL}`)
+      Object.assign(sh.uniforms, SKY, this.woodU, this.mirrors[0].u);
+      sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec2 vCm;').replace('#include <uv_vertex>', '#include <uv_vertex>\nvCm = uv;');
+      sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>${MIRROR_GLSL}
+          varying vec2 vCm; uniform sampler2D uPore; uniform float uWood;`)
+        // open pores along the grain, finer than a scan of the whole board can hold: seen from near, gone from afar
+        .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+          float pore = uWood * smoothstep(.65, .55, texture2D(uPore, vCm * vec2(.13, .075)).g) * smoothstep(.75, .35, texture2D(uPore, vCm.yx * vec2(.031, .009)).g + .1);
+          diffuseColor.rgb *= 1. - .42 * pore;
+          roughnessFactor = min(1., roughnessFactor + .2 * pore);`)
         .replace('#include <lights_fragment_maps>', `#include <lights_fragment_maps>
           float level = smoothstep(.97, .998, dot(nonPerturbedNormal, normalize((viewMatrix * vec4(0., 1., 0., 0.)).xyz)));
           vec4 onTop;
           #ifdef USE_CLEARCOAT                                                                   // the light tier goes without
-            onTop = mirrored(gl_FragCoord.xy, .6 + 9. * material.clearcoatRoughness) * level;
+            onTop = mirrored(gl_FragCoord.xy + (geometryClearcoatNormal - nonPerturbedNormal).xy * 420., .6 + 9. * material.clearcoatRoughness) * level;
             clearcoatRadiance = clearcoatRadiance * (1. - onTop.a) + onTop.rgb;
           #endif
           onTop = mirrored(gl_FragCoord.xy, 4.) * level * metalnessFactor * .7;                 // brushed metal: a broad, soft one
@@ -1683,16 +1982,17 @@ export class Turntable {
     this.rimMat = new THREE.MeshPhysicalMaterial({ metalness: 1, roughness: .26, color: '#e9e9ec', map: strobe, bumpMap: strobe, bumpScale: RIM_BUMP });
     this.rimTopMat = new THREE.MeshPhysicalMaterial({ metalness: 1, roughness: .18, color: '#e9e9ec', anisotropy: .8, anisotropyMap: circularAniso(512) });
     this.metalMats.push(this.rimMat, this.rimTopMat);
-    const rim = add(new THREE.Mesh(new THREE.CylinderGeometry(PLATTER.r, PLATTER.r - .25, PLATTER.h, 256, 1, true), this.rimMat), pGroup);
-    rim.position.y = PLATTER.h / 2;
-    const ptop = add(new THREE.Mesh(new THREE.RingGeometry(3, PLATTER.r, 256, 1), this.rimTopMat), pGroup);
+    const rim = add(new THREE.Mesh(new THREE.CylinderGeometry(PLATTER.r, PLATTER.r - .25, PLATTER.h - .1, 256, 1, true), this.rimMat), pGroup);
+    rim.position.y = PLATTER.h / 2 - .05;
+    add(new THREE.Mesh(turned([[PLATTER.r, PLATTER.h - .1], [PLATTER.r - .02, PLATTER.h, .07], [PLATTER.r - .3, PLATTER.h]]), metal), pGroup);
+    const ptop = add(new THREE.Mesh(new THREE.RingGeometry(3, PLATTER.r - .28, 256, 1), this.rimTopMat), pGroup);
     ptop.rotation.x = -Math.PI / 2; ptop.position.y = PLATTER.h;
-    const well = add(new THREE.Mesh(new THREE.CylinderGeometry(PLATTER.r + .5, PLATTER.r + .5, .32, 128), darkSatin));
-    well.position.set(C.x, TOP + .1, C.z);
+    const well = add(new THREE.Mesh(turned([[PLATTER.r + .52, -.02], [PLATTER.r + .52, .26, .07], [PLATTER.r - 3, .26]]), powder));
+    well.position.set(C.x, TOP, C.z);
 
     // mat
     this.matMat = new THREE.MeshPhysicalMaterial({ color: '#141414', map: this.WHITE, roughness: .95, sheen: .01 });
-    const mat = add(new THREE.Mesh(new THREE.CylinderGeometry(15.15, 15.15, MAT_T, 192), this.matMat), pGroup);
+    const mat = add(new THREE.Mesh(discUV(new THREE.CylinderGeometry(15.15, 15.15, MAT_T, 192)), this.matMat), pGroup);
     mat.position.y = PLATTER.h + MAT_T / 2;
     mat.userData.live = true;
     this.matMesh = mat;
@@ -1700,7 +2000,7 @@ export class Turntable {
     // record: vinyl whose grooves run around it, so it is their profile, not the surface, that catches the light
     // (see recordProfile). The direction of the grooves follows from where on the disc a pixel is.
     this.recU = { uProfile: { value: recordProfile() }, uDetail: { value: dataTex(1, 1, new Uint8Array([128, 0, 0, 255])) } };
-    recordDetailAsync(this.T.pbr === '1k' ? 1024 : 2048).then(({ size, d }) => {
+    inWorker(recordDetail, this.T.pbr === '1k' ? 1024 : 2048).then(({ size, d }) => {
       const t = new THREE.DataTexture(d, size, size, THREE.RGFormat);
       t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter; t.generateMipmaps = true;
       t.anisotropy = this.maxAniso; t.needsUpdate = true;
@@ -1711,7 +2011,7 @@ export class Turntable {
       color: '#0b0b0c', map: this.WHITE, roughness: 1, anisotropy: .9, clearcoat: .2, clearcoatRoughness: .12, specularIntensity: .9,
     });
     this.recMat.onBeforeCompile = (sh) => {
-      Object.assign(sh.uniforms, this.recU, this.mirrors[1].u);
+      Object.assign(sh.uniforms, SKY, this.recU, this.mirrors[1].u);
       sh.fragmentShader = sh.fragmentShader
         .replace('#include <common>', `#include <common>
 uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
@@ -1729,19 +2029,26 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
           roughnessFactor = mix(roughnessFactor, .95, dust * .8);
           groove.g *= 1. - dust * .8;`)
         .replace('#include <normal_fragment_maps>', `
-          normal = normalize(tbn * vec3(-outward * groove.b, 1.));
+          // near enough to see them, the grooves stand out one by one: each cut a little differently, wandering with the music
+          float turnAt = discR * ${(2 * REC.r * 26).toFixed(1)} + (detail.r - .5) * .7, step1 = fwidth(turnAt);
+          float ridge = sin(6.2831853 * turnAt) * (.35 + .65 * fract(sin(floor(turnAt) * 12.9898) * 43758.547));
+          float shown = music * (1. - smoothstep(.22, .5, step1)) * (1. - dust);
+          normal = normalize(tbn * vec3(-outward * (groove.b + ridge * .2 * shown), 1.));
+          diffuseColor.rgb *= 1. - .3 * shown * max(0., -ridge);
           roughnessFactor = sqrt(clamp(roughnessFactor * roughnessFactor + 2.5 * max(0., groove.a - groove.b * groove.b), 0., 1.));`)
         // the arm and the stylus over the vinyl: the grooves smear their image outward, the smooth wax between hardly
         .replace('#include <lights_fragment_maps>', `#include <lights_fragment_maps>
           vec2 across = vec2(dFdx(discR), dFdy(discR));
+          if (uMirrorOn > 0.) {
           across *= (.012 * groove.g + .001) / max(dot(across, across), 1e-9);
           vec4 above = vec4(0.);
-          float gap = max(1.2, log2(max(1., length(across) / 3.)) + .4);                    // each sample as wide as the step to the next
-          for (int i = -3; i <= 3; i++) above += mirrored(gl_FragCoord.xy + across * float(i) / 3., gap) * (4. - abs(float(i))) / 16.;
+          float gap = max(1.2, log2(max(1., length(across) / 2.)) + .4);                    // each sample as wide as the step to the next
+          for (int i = -2; i <= 2; i++) above += mirrored(gl_FragCoord.xy + across * float(i) / 2., gap) * (3. - abs(float(i))) / 9.;
           radiance = radiance * (1. - above.a) + above.rgb;
           #ifdef USE_CLEARCOAT
             clearcoatRadiance = clearcoatRadiance * (1. - above.a) + above.rgb;
-          #endif`)
+          #endif
+          }`)
         // three stretches a highlight along this direction: across the grooves, the two wedges of a real record
         .replace('#include <lights_physical_fragment>', THREE.ShaderChunk.lights_physical_fragment
           .replace('vec2 anisotropyV = anisotropyVector;', 'vec2 anisotropyV = outward * groove.g * anisotropyVector.x;'));
@@ -1762,7 +2069,7 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
     rTop.rotation.x = -Math.PI / 2; rTop.position.y = REC.t;
     const rSide = add(new THREE.Mesh(new THREE.CylinderGeometry(REC.r, REC.r, REC.t, 384, 1, true), this.recEdgeMat), disc);
     rSide.position.y = REC.t / 2;
-    this.labelMat = new THREE.MeshPhysicalMaterial({ color: '#ffffff', map: this.WHITE, roughness: .78, sheen: .25, sheenRoughness: .8, sheenColor: '#ffffff' });
+    this.labelMat = new THREE.MeshPhysicalMaterial({ color: '#ffffff', map: this.WHITE, normalMap: labelRelief(), normalScale: new THREE.Vector2(.55, .55), roughness: .78, sheen: .25, sheenRoughness: .8, sheenColor: '#ffffff' });
     const label = add(new THREE.Mesh(new THREE.CircleGeometry(REC.label, 192), this.labelMat), disc);
     label.rotation.x = -Math.PI / 2; label.position.y = REC.t - .01;
     this.runoutMat = new THREE.MeshStandardMaterial({ alphaMap: runoutTexture(), color: '#b9b4ab', roughness: .32, transparent: true, opacity: .34, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 });
@@ -1771,16 +2078,15 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
     disc.add(runout);
 
     // spindle
-    const spindle = add(new THREE.Mesh(new THREE.CylinderGeometry(REC.hole - .05, REC.hole - .05, 1.5, 48), chrome));
-    spindle.position.set(C.x, REC_Y + .6, C.z);
-    const cap = add(new THREE.Mesh(new THREE.SphereGeometry(REC.hole - .05, 48, 24, 0, Math.PI * 2, 0, Math.PI / 2), chrome));
-    cap.position.set(C.x, REC_Y + 1.35, C.z);
+    const r0 = REC.hole - .05, spindle = add(new THREE.Mesh(turned([[r0, -.15], [r0, 1.3, .12], [r0 * .6, 1.6, .14], [0, 1.66]]), chrome));
+    spindle.position.set(C.x, REC_Y, C.z);
     this.spindle = new THREE.Group(); this.spindle.userData.live = true;
-    this.spindle.add(spindle, cap); deck.add(this.spindle); fuse(this.spindle);
+    this.spindle.add(spindle); deck.add(this.spindle);
 
     this.buildArm(add, chrome, darkSatin);
     this.buildControls(add, darkSatin);
     this.buildLid();
+    this.buildTable();
     for (const part of [pGroup, this.armPitch, this.cueGroup, deck]) fuse(part);
     this.findPickables();
     this.drawOrder();
@@ -1800,6 +2106,7 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
     this.scene.traverse((o) => { if (o.isLight) o.layers.enableAll(); });
     this.deck.traverse((o) => { if (o.isMesh && o !== this.plinth && !o.material.transparent && box.setFromObject(o).max.y > TOP + .05) o.layers.enable(1); });
     for (const o of [this.armYaw, this.lampPost, this.spindle]) o?.traverse((m) => m.layers.enable(2));
+    this.deck.traverse((o) => { if (o.isMesh && !o.material.transparent) o.layers.enable(3); });      // and all of it in the table
   }
 
   findPickables() {
@@ -1808,95 +2115,101 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
   }
 
   buildArm(add, chrome, darkSatin) {
-    // the moving arm hangs over the black record, the rest stands on the body: they mirror different things
-    let metal = this.metalMat;
-    const own = (m) => { const c = m.clone(); this.metalMats.push(c); this.armMats.push(c); return c; };
-    this.armMats = [];
-    const knurled = new THREE.MeshPhysicalMaterial({ metalness: 1, roughness: .3, color: '#e9e9ec', normalMap: knurlNormal(), normalScale: new THREE.Vector2(.8, .8) });
-    knurled.userData.rough = .3;
-    const br = brushedMaps();
-    const brushed = new THREE.MeshPhysicalMaterial({ metalness: 1, roughness: 1, roughnessMap: br.rough, normalMap: br.normal, normalScale: new THREE.Vector2(.3, .3), anisotropy: .62, anisotropyRotation: Math.PI / 2, color: '#e9e9ec' });
-    brushed.userData.brushed = true;
-    this.metalMats.push(knurled, brushed);
-    this.knurledMat = knurled; this.brushedMat = brushed;
-    const rubber = new THREE.MeshPhysicalMaterial({ color: '#131313', roughness: .82 });
-    this.rubberMat = rubber;
-    const Y = new THREE.Vector3(0, 1, 0);
+    // The headshell and tube hang over the black record, the bearing stands on the body behind it, the controls in front:
+    // each mirrors something else (see renderProbes)
+    const sets = this.metalSets = { arm: [], base: [] };
+    const among = (m) => { m.defines.AMONG_ARM = ''; return m; };                          // shaded by the parts around it, see skySeen
+    const own = (m, set) => { const c = m.clone(); this.metalMats.push(c); sets[set].push(c); return set === 'base' ? among(c) : c; };
+    const knurled = this.knurledMat, brushed = this.brushedMat, powder = among(this.powderMat.clone()), Y = new THREE.Vector3(0, 1, 0);
+    const rubber = among(new THREE.MeshPhysicalMaterial({ color: '#161617', roughness: .6, normalMap: powder.normalMap, normalScale: new THREE.Vector2(.25, .25) }));
+    const satin = own(this.metalMat, 'base'), polished = own(chrome, 'base'), cut = own(brushed, 'base'), grip = own(knurled, 'base');
+    const print = among(new THREE.MeshPhysicalMaterial({ map: scaleRingTexture(), roughness: .45, clearcoat: .6, clearcoatRoughness: .2 }));
 
-    // ---- fixed base: plate with a chrome trim ring, knurled height collar, chrome pillar
-    const plate = add(new THREE.Mesh(new THREE.CylinderGeometry(3.6, 3.75, .45, 128), darkSatin));
-    plate.position.set(PIV.x, TOP + .22, PIV.z);
-    const trim = add(new THREE.Mesh(new THREE.TorusGeometry(3.08, .035, 6, 128), chrome));
-    trim.rotation.x = Math.PI / 2; trim.position.set(PIV.x, TOP + .46, PIV.z);
-    const collar = add(new THREE.Mesh(new THREE.CylinderGeometry(2.3, 2.3, .9, 128, 1, true), knurled));
-    collar.position.set(PIV.x, TOP + .9, PIV.z);
-    const collarTop = add(new THREE.Mesh(new THREE.CylinderGeometry(1.95, 2.3, .22, 128), metal));
-    collarTop.position.set(PIV.x, TOP + 1.46, PIV.z);
-    const pillarH = ARM_Y - TOP - 1.4;
-    const pillar = add(new THREE.Mesh(new THREE.CylinderGeometry(.95, .95, pillarH, 64), chrome));
-    pillar.position.set(PIV.x, TOP + 1.4 + pillarH / 2 - .3, PIV.z);
-    // anti-skate dial
-    const skate = add(new THREE.Mesh(new THREE.CylinderGeometry(.75, .75, .7, 64, 1, true), knurled));
-    skate.position.set(PIV.x - 2.75, TOP + 1.55, PIV.z - 1.6);
-    const skateTop = add(new THREE.Mesh(crown(new THREE.CircleGeometry(.75, 64), 'z', { x: .1, y: .1 }), brushed));
-    skateTop.rotation.x = -Math.PI / 2; skateTop.position.set(PIV.x - 2.75, TOP + 1.905, PIV.z - 1.6);
-    // cue lever on the base
-    const cueGroup = new THREE.Group();
-    cueGroup.position.set(PIV.x + 2.9, TOP + .9, PIV.z + 1.2);
+    // ---- fixed base, from the deck up, heights from its top: powder-coated plate with a polished inlay and three screws, height
+    // collar with a knurled grip and a printed scale, sleeve with its lock knob, polished shaft
+    const base = (geo, mat, x = 0, y = 0, z = 0) => { const m = add(new THREE.Mesh(geo, mat)); m.position.set(PIV.x + x, TOP + y, PIV.z + z); return m; };
+    base(turned([[3.74, 0], [3.74, .12, .05], [3.6, .44, .12], [2, .46]]), powder);
+    base(new THREE.TorusGeometry(3.12, .032, 8, 160).rotateX(Math.PI / 2), polished, 0, .455);
+    const socket = (x, y, z, r, parent) => {                                              // a socket-head screw, its hexagon dark
+      const g = new THREE.Group(); g.position.set(x, y, z); parent.add(g);
+      add(new THREE.Mesh(turned([[r, -.06], [r, .07, .03], [r * .66, .09, .015], [r * .62, .02]]), polished), g);
+      add(new THREE.Mesh(new THREE.CircleGeometry(r * .66, 6).rotateX(-Math.PI / 2), darkSatin), g).position.y = .022;
+      return g;
+    };
+    for (const a of [.6, 2.75, 4.75]) socket(PIV.x + 2.72 * Math.cos(a), TOP + .46, PIV.z + 2.72 * Math.sin(a), .17, this.deck);
+    base(turned([[2.36, .44], [2.36, .56, .035], [2.28, .61, .03], [2.2, .61]]), cut);
+    base(turned([[2.3, .6], [2.3, 1.12]]), grip);
+    base(turned([[2.2, 1.11], [2.36, 1.13, .03], [2.36, 1.24, .04], [2.16, 1.42, .06], [1.6, 1.44]]), cut);
+    base(new THREE.CylinderGeometry(1.66, 1.66, .4, 128, 1, true), print, 0, 1.62);
+    base(turned([[1.66, 1.81], [1.62, 1.86, .03], [1.14, 1.87, .02], [1.14, 2.52, .08], [.8, 2.55]]), powder);
+    base(turned([[.86, 2.5], [.86, 3.5]]), polished);
+    const lock = new THREE.Group(); lock.position.set(PIV.x - .42, TOP + 2.2, PIV.z + 1.02); lock.rotation.set(Math.PI / 2, 0, .39); this.deck.add(lock);
+    add(new THREE.Mesh(turned([[.13, 0], [.13, .3]]), polished), lock);
+    add(new THREE.Mesh(turned([[.1, .28], [.3, .29, .03], [.3, .62]]), grip), lock);
+    add(new THREE.Mesh(turned([[.3, .62], [.3, .66, .03], [.2, .7, .03], [0, .71]]), cut), lock);
+    // anti-skate dial on its pedestal
+    const sx = -2.75, sz = -1.6;
+    base(turned([[.62, .4], [.6, .52, .05], [.46, .56, .04], [.46, 1.06]]), powder, sx, 0, sz);
+    base(turned([[.4, 1.02], [.7, 1.04, .04], [.7, 1.1]]), cut, sx, 0, sz);
+    base(turned([[.68, 1.09], [.68, 1.6]]), grip, sx, 0, sz);
+    base(turned([[.64, 1.59], [.7, 1.61, .03], [.7, 1.68, .04], [.56, 1.74, .03], [.52, 1.69, .02], [0, 1.71]]), cut, sx, 0, sz);
+    base(new THREE.BoxGeometry(.05, .02, .26), this.indexMat, sx, 1.71, sz - .34);
+    // cue lever: a post that stays put, the lever turning on its hub
+    base(turned([[.5, .42], [.5, .56, .05], [.34, .62, .04], [.3, 1.72, .05], [.2, 1.76]]), satin, 2.9, 0, 1.2);
+    const cueGroup = this.cueGroup = new THREE.Group();
+    cueGroup.position.set(PIV.x + 2.9, TOP + 1.94, PIV.z + 1.2);
     cueGroup.userData.live = true;
     this.deck.add(cueGroup);
-    add(new THREE.Mesh(new THREE.CylinderGeometry(.35, .35, 1.4, 32), metal), cueGroup).position.y = .4;
-    const lever = add(new THREE.Mesh(new RoundedBoxGeometry(2.6, .3, .3, 3, .12), chrome), cueGroup);
-    lever.position.set(1.1, 1.05, 0);
-    const leverKnob = add(new THREE.Mesh(new THREE.SphereGeometry(.34, 32, 16), darkSatin), cueGroup);
-    leverKnob.position.set(2.45, 1.05, 0);
-    this.cueGroup = cueGroup;
-    // cue platform: a rubber-topped bar under the tube that rises to lift the arm
-    const cueA = 26 * Math.PI / 180, cueR = 4.4;
-    const cp = { x: PIV.x - cueR * Math.sin(cueA), z: PIV.z + cueR * Math.cos(cueA) };
-    const cpost = add(new THREE.Mesh(new THREE.CylinderGeometry(.26, .3, ARM_Y - TOP - .9, 32), chrome));
-    cpost.position.set(cp.x, TOP + (ARM_Y - TOP - .9) / 2, cp.z);
-    const cueBar = add(new THREE.Mesh(new RoundedBoxGeometry(3.4, .2, .46, 3, .09), rubber));
-    cueBar.position.set(cp.x, ARM_Y - .82, cp.z);
-    cueBar.rotation.y = -cueA;
-    cueBar.userData.live = true;
-    this.cueBar = cueBar; this.cueR = cueR;
+    add(new THREE.Mesh(turned([[0, -.27], [.27, -.26, .05], [.27, .26, .05], [0, .27]]).rotateX(Math.PI / 2), polished), cueGroup);
+    add(new THREE.Mesh(new THREE.CylinderGeometry(.085, .125, 2, 32).rotateZ(-Math.PI / 2), polished), cueGroup).position.set(1.15, .03, 0);
+    add(new THREE.Mesh(turned([[.1, 0], [.17, .06, .05], [.2, .62, .16], [0, .72]]).rotateZ(-Math.PI / 2), rubber), cueGroup).position.set(1.95, .03, 0);
+    // cue platform: an arc round the pivot under the tube, rubber on metal, that rises to lift the arm wherever it is
+    const cueA = 26 * Math.PI / 180, cueR = this.cueR = 4.4;
+    const cp = { x: -cueR * Math.sin(cueA), z: cueR * Math.cos(cueA) };
+    base(turned([[.56, 0], [.56, .12, .05], [.34, .2, .06], [.26, .3, .04], [.26, ARM_Y - TOP - .95]]), satin, cp.x, 0, cp.z);
+    const cueBar = this.cueBar = new THREE.Group();
+    cueBar.position.set(PIV.x + cp.x, ARM_Y - .82, PIV.z + cp.z); cueBar.rotation.y = -cueA; cueBar.userData.live = true;
+    this.deck.add(cueBar);
+    for (const [wide, thick, y, mat] of [[.2, .1, -.02, satin], [.16, .06, .08, rubber]]) {
+      const s = new THREE.Shape(), half = .42;
+      s.absarc(0, -cueR, cueR + wide, Math.PI / 2 + half, Math.PI / 2 - half, true); s.absarc(0, -cueR, cueR - wide, Math.PI / 2 - half, Math.PI / 2 + half, false);
+      add(new THREE.Mesh(new THREE.ExtrudeGeometry(s, { depth: thick, bevelEnabled: true, bevelThickness: .03, bevelSize: .03, bevelSegments: 2, curveSegments: 40 }).rotateX(Math.PI / 2), mat), cueBar).position.y = y;
+    }
 
     // ---- moving arm: yaw around the pillar, pitch for the lift; local +x runs from pivot to stylus
     const yaw = new THREE.Group();
     yaw.position.set(PIV.x, ARM_Y, PIV.z);
     yaw.userData.live = true;
     this.deck.add(yaw);
-    const [baseMetal, baseChrome] = [metal, chrome];
-    metal = own(metal); chrome = own(chrome);
-    const armBrushed = own(brushed), armKnurled = own(knurled);
+    chrome = among(own(chrome, 'arm'));
+    const armBrushed = own(brushed, 'arm'), armKnurled = own(knurled, 'arm');
     const pitch = new THREE.Group();
     yaw.add(pitch);
     this.armYaw = yaw; this.armPitch = pitch;
     const arm = (m, parent = pitch) => add(m, parent);
 
-    // gimbal housing with bearing caps
-    arm(new THREE.Mesh(new THREE.CylinderGeometry(1.55, 1.55, 1.5, 96), brushed)).position.y = -.1;
-    arm(new THREE.Mesh(crown(new THREE.CylinderGeometry(1.2, 1.55, .35, 96), 'y', { x: .1, z: .1 }), baseChrome)).position.y = .82;
-    arm(new THREE.Mesh(new THREE.CylinderGeometry(.42, .42, .12, 48), darkSatin)).position.y = 1.02;
-    for (const z of [-1.62, 1.62]) {
-      const yoke = arm(new THREE.Mesh(new THREE.CylinderGeometry(.42, .42, .6, 48), chrome));
-      yoke.rotation.x = Math.PI / 2; yoke.position.set(0, 0, z);
-      const cap = arm(new THREE.Mesh(new THREE.CylinderGeometry(.22, .22, .08, 24), darkSatin));
-      cap.rotation.x = Math.PI / 2; cap.position.set(0, 0, z * 1.2);
+    // bearing housing: turned body, a dark parting line, polished shoulder, cap with its screw; a bearing on each side
+    arm(new THREE.Mesh(turned([[0, -.88], [1.42, -.88, .06], [1.56, -.74, .07], [1.56, .3, .04], [1.5, .34, .02]]), cut));
+    arm(new THREE.Mesh(turned([[1.5, .33], [1.5, .4]]), darkSatin));
+    arm(new THREE.Mesh(turned([[1.5, .39], [1.56, .42, .03], [1.56, .54, .05], [1.24, .84, .07], [.8, .87, .03], [.76, .81, .02], [.4, .81]]), satin));
+    arm(new THREE.Mesh(turned([[.5, .78], [.5, .93, .05], [.4, .96, .03], [0, .965]]), powder));
+    socket(0, .97, 0, .15, pitch);
+    for (const side of [1, -1]) {
+      const g = new THREE.Group(); g.position.z = side * 1.5; g.rotation.x = side * Math.PI / 2; g.position.y = -.2; pitch.add(g);
+      arm(new THREE.Mesh(turned([[.6, 0], [.6, .13, .04], [.44, .17, .03], [.44, .44, .05], [.3, .48, .02], [.28, .4]]), polished), g);
+      arm(new THREE.Mesh(new THREE.CircleGeometry(.29, 40).rotateX(-Math.PI / 2), darkSatin), g).position.y = .41;
     }
-    // rear stub, counterweight with a printed scale ring, end faces
-    const stub = arm(new THREE.Mesh(new THREE.CylinderGeometry(.34, .34, 5.6, 48), baseChrome));
-    stub.rotation.z = Math.PI / 2; stub.position.set(-3.5, 0, 0);
-    const weight = arm(new THREE.Mesh(new THREE.CylinderGeometry(1.45, 1.45, 2.4, 128, 1, true), knurled));
-    weight.rotation.z = Math.PI / 2; weight.position.set(-5.7, 0, 0);
-    const scale = arm(new THREE.Mesh(new THREE.CylinderGeometry(1.47, 1.47, .55, 128, 1, true),
-      new THREE.MeshPhysicalMaterial({ map: scaleRingTexture(), roughness: .45, clearcoat: .6, clearcoatRoughness: .2 })));
-    scale.rotation.z = Math.PI / 2; scale.position.set(-4.22, 0, 0);
-    for (const [x, r0, r1, dir] of [[-3.95, .4, 1.47, 1], [-6.9, .5, 1.45, -1]]) {
-      const face = arm(new THREE.Mesh(crown(new THREE.RingGeometry(r0, r1, 96), 'z', { x: .16, y: .16 }), baseMetal));
-      face.rotation.y = Math.PI / 2 * dir; face.position.set(x, 0, 0);
-    }
+    // sockets for tube and counterweight shaft; the shaft; the weight: dished face, printed scale, groove, knurled grip, stepped end
+    const along = (geo, mat, x, side = -1) => { const m = arm(new THREE.Mesh(geo.rotateZ(-side * Math.PI / 2), mat)); m.position.x = x; return m; };
+    along(turned([[.7, 0], [.7, .22, .07], [.45, .36, .05], [.42, .42]]), satin, 1.48, 1);
+    along(turned([[.64, 0], [.64, .16, .05], [.4, .28, .04], [.36, .32]]), satin, -1.5);
+    along(turned([[.34, 0], [.34, 5.4]]), polished, -1.2);
+    along(turned([[.36, .14], [1.02, .14, .03], [1.08, 0, .03], [1.4, 0, .05], [1.46, .07, .03], [1.46, .09]]), cut, -3.95);
+    const scale = arm(new THREE.Mesh(new THREE.CylinderGeometry(1.465, 1.465, .5, 128, 1, true), print));
+    scale.rotation.z = Math.PI / 2; scale.position.x = -4.28;
+    along(turned([[1.46, .57], [1.46, .62, .02], [1.38, .63], [1.38, .7], [1.44, .71, .02]]), cut, -3.95);
+    along(turned([[1.45, .71], [1.45, 2.46]]), grip, -3.95);
+    along(turned([[1.42, 2.45], [1.46, 2.47, .02], [1.46, 2.6, .05], [1.34, 2.78, .06], [1.02, 2.82, .03], [.98, 2.74, .02], [.52, 2.74, .02], [.48, 2.86, .04], [0, 2.88]]), cut, -3.95);
 
     // headshell: placed so the stylus tip is exactly ARM_L ahead of the pivot, offset angle 22°
     const OFF = 22 * Math.PI / 180;
@@ -1907,8 +2220,8 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
     // shell plate: tapered outline with two mounting slots, bevelled, brushed
     const shape = new THREE.Shape();
     shape.moveTo(.2, -.72); shape.quadraticCurveTo(.46, 0, .2, .72);
-    shape.lineTo(-4.15, .6); shape.quadraticCurveTo(-4.45, .58, -4.45, .36);
-    shape.lineTo(-4.45, -.36); shape.quadraticCurveTo(-4.45, -.58, -4.15, -.6); shape.lineTo(.2, -.72);
+    shape.lineTo(-3.05, .62); shape.bezierCurveTo(-3.7, .6, -3.55, .27, -4, .27);          // drawn in to the neck
+    shape.lineTo(-4, -.27); shape.bezierCurveTo(-3.55, -.27, -3.7, -.6, -3.05, -.62); shape.lineTo(.2, -.72);
     for (const y of [-.46, .46]) {
       const slot = new THREE.Path();
       slot.moveTo(-1.15, y - .1); slot.lineTo(-2.65, y - .1);
@@ -1919,7 +2232,9 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
     }
     const shellGeo = new THREE.ExtrudeGeometry(shape, { depth: .24, bevelEnabled: true, bevelThickness: .045, bevelSize: .045, bevelSegments: 3, curveSegments: 32 });
     const shell = arm(new THREE.Mesh(crown(shellGeo, 'z', { x: .05, y: .2 }), armBrushed), head);
+    arm(new THREE.Mesh(new THREE.PlaneGeometry(1.9, 1.16).rotateX(-Math.PI / 2), this.holeMat), head).position.set(-1.9, 1.33, 0);
     shell.rotation.x = -Math.PI / 2; shell.position.y = 1.1;
+    this.decal('crackle', 1.1, .275, { px: 74, weight: 600, spacing: .02 }, head, [-3.02, 1.392, 0], false).rotation.z = Math.PI / 2;
     // finger lift
     const liftCurve = new THREE.CatmullRomCurve3([
       new THREE.Vector3(-1.5, 1.3, .62), new THREE.Vector3(-.9, 1.42, 1.25), new THREE.Vector3(-.2, 1.85, 1.8), new THREE.Vector3(.35, 2.35, 1.95),
@@ -1928,7 +2243,9 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
     arm(new THREE.Mesh(new THREE.SphereGeometry(.12, 24, 12), armBrushed), head).position.set(.35, 2.35, 1.95);
     // cartridge: glossy black body, gold mounting face, stylus holder, cantilever and diamond
     const cartMat = new THREE.MeshPhysicalMaterial({ color: '#0b0b0c', roughness: .32, clearcoat: .9, clearcoatRoughness: .08 });
-    arm(new THREE.Mesh(new RoundedBoxGeometry(2.05, .8, 1.3, 4, .12), cartMat), head).position.set(-1.52, .66, 0);
+    const side = new THREE.Shape([[-2.46, .34], [-2.36, .24], [-.78, .24], [-.56, .42], [-.56, 1], [-2.46, 1]].map(([x, y]) => new THREE.Vector2(x, y)));
+    const cart = new THREE.ExtrudeGeometry(side, { depth: 1.16, bevelEnabled: true, bevelThickness: .07, bevelSize: .06, bevelSegments: 4 }).translate(0, 0, -.58);
+    arm(new THREE.Mesh(toCreasedNormals(cart, .5), cartMat), head);
     const accent = new THREE.MeshPhysicalMaterial({ color: '#c9a45c', metalness: 1, roughness: .25 });
     this.cartAccent = accent;
     arm(new THREE.Mesh(new RoundedBoxGeometry(.06, .56, 1.08, 2, .02), accent), head).position.set(-.48, .62, 0);
@@ -1941,8 +2258,8 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
     diamond.position.set(0, .035, 0); diamond.rotation.z = Math.PI;
     // mounting screws in the slots
     for (const z of [-.46, .46]) {
-      const screw = arm(new THREE.Mesh(new THREE.CylinderGeometry(.17, .17, .1, 32), chrome), head);
-      screw.position.set(-1.95, 1.43, -z);
+      const screw = arm(new THREE.Mesh(turned([[.18, 0], [.18, .07, .03], [0, .1]]), chrome), head);
+      screw.position.set(-1.95, 1.385, -z);
       const cut = arm(new THREE.Mesh(new THREE.BoxGeometry(.26, .03, .04), darkSatin), head);
       cut.position.set(-1.95, 1.485, -z); cut.rotation.y = .6;
     }
@@ -1952,15 +2269,19 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
       const zp = (i % 2 ? .22 : -.22), yp = i < 2 ? .78 : .48;
       const curve = new THREE.CatmullRomCurve3([
         new THREE.Vector3(-2.56, yp, zp), new THREE.Vector3(-2.95, yp - .08, zp * 1.25),
-        new THREE.Vector3(-3.6, .95, zp * .9), new THREE.Vector3(-4.2, 1.02, zp * .5),
+        new THREE.Vector3(-3.5, .92, zp * .8), new THREE.Vector3(-3.95, 1.05, zp * .6),
       ]);
       arm(new THREE.Mesh(new THREE.TubeGeometry(curve, 24, .04, 8, false), new THREE.MeshPhysicalMaterial({ color: c, roughness: .35, clearcoat: .5 })), head);
       const pin = arm(new THREE.Mesh(new THREE.CylinderGeometry(.05, .05, .14, 12), gold), head);
       pin.rotation.z = Math.PI / 2; pin.position.set(-2.55, yp, zp);
     });
-    // connector collar between headshell and tube, then the S-shaped tube
-    const back = new THREE.Vector3(-4.5, 1.22, 0).applyAxisAngle(Y, OFF).add(head.position);
-    const collar2 = arm(new THREE.Mesh(new THREE.CylinderGeometry(.48, .48, .9, 48, 1, true), armKnurled));
+    // the bayonet: the shell's round neck with its flange, a rubber washer, and the arm's knurled nut that draws them together. Each
+    // ends where the next begins
+    along(turned([[.2, 0], [.37, .03, .06], [.37, .44, .04], [.44, .47, .03], [.44, .56, .03], [.3, .57]]), armBrushed, -3.84).position.y = 1.22;
+    along(turned([[.3, 0], [.455, .005, .02], [.455, .08, .02], [.3, .085]]), rubber, -4.41).position.y = 1.22;
+    for (const m of pitch.children.slice(-2)) head.add(m);
+    const back = new THREE.Vector3(-4.955, 1.22, 0).applyAxisAngle(Y, OFF).add(head.position);
+    const collar2 = arm(new THREE.Mesh(turned([[.4, -.46], [.47, -.45, .03], [.48, -.4], [.48, .4], [.47, .45, .03], [.4, .46]]), armKnurled));
     collar2.position.copy(back); collar2.rotation.set(0, OFF, Math.PI / 2);
     const tubeEnd = back.clone().add(new THREE.Vector3(-.45, 0, 0).applyAxisAngle(Y, OFF));
     const ringA = arm(new THREE.Mesh(new THREE.TorusGeometry(.48, .05, 8, 48), chrome));
@@ -1980,17 +2301,16 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
     const restAt = { x: PIV.x - tp.z, z: PIV.z + tp.x };            // local → world at REST (yaw −90°)
     // a rubber saddle with a round notch the tube drops into; the arm lifts ~0.9 cm on the cue before it
     // swings, which clears the saddle's cheeks (they rise 0.5 cm above the tube's underside)
-    const base = tubeY - .93;                                     // the bevelled notch bottom meets the tube
-    add(new THREE.Mesh(new THREE.CylinderGeometry(.36, .46, base - TOP, 32), baseMetal)).position.set(restAt.x, TOP + (base - TOP) / 2, restAt.z);
-    add(new THREE.Mesh(new THREE.CylinderGeometry(.5, .4, .12, 32), baseMetal)).position.set(restAt.x, base - .02, restAt.z);
+    const cradle = tubeY - .93, h0 = cradle - TOP;                 // the bevelled notch bottom meets the tube
+    add(new THREE.Mesh(turned([[.72, 0], [.72, .14, .05], [.46, .22, .06], [.36, .4, .08], [.34, h0 - .16, .04], [.52, h0 - .06, .04], [.52, h0 + .04, .03], [0, h0 + .05]]), this.metalMat)).position.set(restAt.x, TOP, restAt.z);
     const saddleShape = new THREE.Shape();
     saddleShape.moveTo(-.72, 0); saddleShape.lineTo(.72, 0); saddleShape.lineTo(.72, .88); saddleShape.lineTo(.45, .88);
     saddleShape.absarc(0, .9, .45, -.04, -Math.PI + .04, true);
     saddleShape.lineTo(-.72, .88); saddleShape.lineTo(-.72, 0);
-    const saddleGeo = new THREE.ExtrudeGeometry(saddleShape, { depth: .7, bevelEnabled: true, bevelThickness: .06, bevelSize: .06, bevelSegments: 3, curveSegments: 24 });
-    saddleGeo.translate(0, 0, -.35);
-    const saddle = add(new THREE.Mesh(saddleGeo, rubber));
-    saddle.position.set(restAt.x, base + .04, restAt.z);
+    const saddleGeo = new THREE.ExtrudeGeometry(saddleShape, { depth: .62, bevelEnabled: true, bevelThickness: .1, bevelSize: .09, bevelOffset: -.03, bevelSegments: 5, curveSegments: 32 });
+    saddleGeo.translate(0, 0, -.31);
+    const saddle = add(new THREE.Mesh(toCreasedNormals(saddleGeo, 1), rubber));
+    saddle.position.set(restAt.x, cradle + .04, restAt.z);
 
     // pickable proxy for dragging the arm
     const grab = new THREE.Mesh(new THREE.BoxGeometry(ARM_L + 2, 3, 3), new THREE.MeshBasicMaterial({ visible: false }));
@@ -2011,12 +2331,12 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
   ledDome(x, z, y = TOP, parent = this.deck) {
     const bezel = new THREE.Mesh(new THREE.CylinderGeometry(.27, .3, .08, 32), this.darkSatin);
     bezel.position.set(x, y + .04, z); bezel.receiveShadow = true; parent.add(bezel);
-    const mat = new THREE.MeshPhysicalMaterial({ color: '#2a140c', roughness: .12, clearcoat: 1, clearcoatRoughness: .05, emissive: '#000000' });
+    const mat = new THREE.MeshPhysicalMaterial({ color: '#2a140c', roughness: .12, clearcoat: 1, clearcoatRoughness: .05, emissive: '#000000', emissiveMap: this.domeTex ||= domeGlow() });
     const dome = new THREE.Mesh(new THREE.SphereGeometry(.2, 32, 16, 0, Math.PI * 2, 0, Math.PI / 2), mat);
     dome.scale.y = .6; dome.position.set(x, y + .08, z); parent.add(dome);
     // what it spills on the panel around it
     const glow = new THREE.MeshBasicMaterial({ map: this.glowTex ||= glowTexture(), color: '#000000', transparent: true, depthWrite: false, ...ADD_LIGHT });
-    const halo = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 2.6).rotateX(-Math.PI / 2), glow);
+    const halo = new THREE.Mesh(new THREE.PlaneGeometry(1.9, 1.9).rotateX(-Math.PI / 2), glow);
     halo.position.set(x, y + .1, z); halo.renderOrder = 3; halo.visible = false; parent.add(halo);
     this.halos.push(halo);
     return { mat, halo };
@@ -2024,11 +2344,6 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
 
   buildControls(add, darkSatin) {
     this.darkSatin = darkSatin;
-    this.silkMats = []; this.engraveMats = [];
-    // shared by every layout: the brushed dial tops and the white index lines
-    this.dialTop = new THREE.MeshPhysicalMaterial({ metalness: 1, roughness: .2, color: '#e9e9ec', anisotropy: .9, anisotropyMap: circularAniso(256) });
-    this.metalMats.push(this.dialTop);
-    this.indexMat = new THREE.MeshPhysicalMaterial({ color: '#f1ede4', roughness: .5 });
     this.buildLampOptics();
     this.setLayout('classic');
   }
@@ -2089,7 +2404,7 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
     const button = (w, d, x, z, act, label) => {
       const g = new THREE.Group();
       g.position.set(x, TOP, z); G.add(g);
-      add(new THREE.Mesh(new RoundedBoxGeometry(w + .45, .22, d + .45, 3, .1), darkSatin), g).position.y = .05;
+      add(new THREE.Mesh(boxUV(new RoundedBoxGeometry(w + .45, .24, d + .45, 4, .1), w + .45, .24, d + .45), this.powderMat), g).position.y = .05;
       const cap = add(new THREE.Mesh(crown(boxUV(new RoundedBoxGeometry(w, .5, d, 5, .15), w, .5, d), 'y', { x: .1, z: .13 }), brushed), g);
       cap.position.y = .4;
       const long = label.length > 3, lw = long ? w * .9 : w * .78;
@@ -2100,28 +2415,22 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
     const roundButton = (r, x, z, act, label) => {
       const g = new THREE.Group();
       g.position.set(x, TOP, z); G.add(g);
-      add(new THREE.Mesh(new THREE.CylinderGeometry(r + .32, r + .36, .2, 96), darkSatin), g).position.y = .05;
+      add(new THREE.Mesh(turned([[r + .36, 0], [r + .36, .1, .05], [r + .1, .16, .04], [r - .2, .16]]), this.powderMat), g);
       const cap = new THREE.Group(); g.add(cap);
-      const side = add(new THREE.Mesh(new THREE.CylinderGeometry(r, r, .55, 96, 1, true), this.metalMat), cap);
-      side.position.y = .38;
-      const face = add(new THREE.Mesh(crown(new THREE.CircleGeometry(r, 96), 'z', { x: .1, y: .1 }), this.dialTop), cap);
-      face.rotation.x = -Math.PI / 2; face.position.y = .655;
-      const bevel = add(new THREE.Mesh(new THREE.TorusGeometry(r - .02, .04, 10, 96), this.metalMat), cap);
-      bevel.rotation.x = Math.PI / 2; bevel.position.y = .645;
-      decal(label, r * 1.7, r * .425, { px: 64, weight: 700, spacing: .2 }, cap, [0, .66, 0], false);
-      return press(g, cap, act, [side, face]);
+      const face = add(new THREE.Mesh(turned([[r, .1], [r, .62, .06], [r - .1, .67, .04], [0, .68]]), brushed), cap);
+      decal(label, r * 1.7, r * .425, { px: 64, weight: 700, spacing: .2 }, cap, [0, .69, 0], false);
+      return press(g, cap, act, [face]);
     };
     // knurled dial with a brushed top and a white index line
     const dial = (x, z, r, h, act, scale = 1) => {
       const g = new THREE.Group();
       g.position.set(x, TOP, z); g.scale.setScalar(scale); G.add(g);
-      add(new THREE.Mesh(new THREE.CylinderGeometry(r + .2, r + .25, .14, 96), darkSatin), g).position.y = .07;
-      const side = add(new THREE.Mesh(new THREE.CylinderGeometry(r, r + .05, h, 128, 1, true), this.knurledMat), g);
-      side.position.y = .1 + h / 2;
-      const top = add(new THREE.Mesh(crown(new THREE.CircleGeometry(r, 128), 'z', { x: .07, y: .07 }), this.dialTop), g);
-      top.rotation.x = -Math.PI / 2; top.position.y = .1 + h;
-      const index = add(new THREE.Mesh(new THREE.BoxGeometry(.1, .02, r * .48), this.indexMat), g);
-      index.position.set(0, .11 + h, -r * .6);
+      const H = h + .1;
+      add(new THREE.Mesh(turned([[r + .27, 0], [r + .27, .09, .04], [r + .1, .15, .04], [r - .2, .15]]), this.powderMat), g);
+      const side = add(new THREE.Mesh(turned([[r, .15], [r, H - .16]]), this.knurledMat), g);
+      const top = add(new THREE.Mesh(turned([[r - .06, H - .17], [r + .02, H - .15, .02], [r + .02, H - .05, .06], [r - .12, H + .03, .03], [r - .17, H - .015, .02], [0, H + .01]]), brushed), g);
+      const index = add(new THREE.Mesh(new THREE.BoxGeometry(.09, .02, r * .46), this.indexMat), g);
+      index.position.set(0, H + .004, -r * .55);
       for (const m of [side, top]) m.userData.act = act;
       g.userData.live = true;
       return g;
@@ -2167,7 +2476,8 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
     if (L.fader) {
       const f = L.fader;
       this.faderZ = f.z;
-      add(new THREE.Mesh(new RoundedBoxGeometry(.7, .2, 10, 2, .1), darkSatin)).position.set(f.x, TOP + .02, f.z);
+      add(new THREE.Mesh(boxUV(new RoundedBoxGeometry(.78, .24, 10.1, 4, .1), .78, .24, 10.1), this.powderMat)).position.set(f.x, TOP + .02, f.z);
+      add(new THREE.Mesh(new THREE.BoxGeometry(.2, .01, 9.4), this.holeMat)).position.set(f.x, TOP + .142, f.z);
       for (let i = -4; i <= 4; i++) mark(i === 0 ? .9 : .5, .07, f.x - 1.15 - (i === 0 ? .2 : 0), f.z + i * 1.1);
       silk('PITCH', 2.6, ...f.label);
       const fader = add(new THREE.Mesh(crown(boxUV(new RoundedBoxGeometry(1.9, .9, 1.25, 4, .2), 1.9, .9, 1.25), 'y', { x: .1, z: .2 }), brushed));
@@ -2181,27 +2491,25 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
 
     // stylus lamp: a pop-up post with a small hooded head
     const LAMP = L.lamp;
-    const collar = add(new THREE.Mesh(new THREE.CylinderGeometry(.62, .62, .5, 48, 1, true), this.knurledMat));
-    collar.position.set(LAMP.x, TOP + .25, LAMP.z);
-    const collarTop = add(new THREE.Mesh(new THREE.RingGeometry(.36, .62, 48).rotateX(-Math.PI / 2), this.metalMat));
-    collarTop.position.set(LAMP.x, TOP + .5, LAMP.z);
+    const collar = add(new THREE.Mesh(turned([[.64, .1], [.64, .42]]), this.knurledMat));
+    collar.position.set(LAMP.x, TOP, LAMP.z);
+    const lips = add(new THREE.Mesh(turned([[.78, 0], [.78, .08, .03], [.62, .12, .03], [.62, .41], [.67, .43, .02], [.67, .5, .03], [.42, .53, .03], [.37, .46]]), this.metalMat));
+    lips.position.copy(collar.position);
     const post = new THREE.Group();
     post.position.set(LAMP.x, TOP, LAMP.z);
     post.userData.live = true;
     G.add(post);
     this.lampPost = post;
-    add(new THREE.Mesh(new THREE.CylinderGeometry(.3, .34, 6.4, 32), this.metalMat), post).position.y = 3.2;
+    add(new THREE.Mesh(turned([[.33, 0], [.33, .7, .03], [.28, .76, .03], [.28, 6]]), this.metalMat), post);
+    add(new THREE.Mesh(turned([[.28, 5.7], [.36, 5.74, .03], [.36, 6.02, .03], [.24, 6.12, .04], [.24, 6.3]]), this.metalMat), post);
     const head = new THREE.Group();
     head.position.y = 6.5;
     post.add(head);
     this.lampHead = head;
-    add(new THREE.Mesh(new THREE.SphereGeometry(.4, 32, 16), this.knurledMat), head);           // knuckle
-    const shell = add(new THREE.Mesh(new THREE.CylinderGeometry(.5, .6, 1.9, 48, 1, true).rotateX(Math.PI / 2), this.metalMat), head);
-    shell.position.z = .35;
-    const cap = add(new THREE.Mesh(new THREE.SphereGeometry(.5, 32, 16, 0, Math.PI * 2, 0, Math.PI / 2).rotateX(-Math.PI / 2), this.metalMat), head);
-    cap.position.z = -.6;
-    const bezel = add(new THREE.Mesh(new THREE.TorusGeometry(.58, .06, 12, 48), this.metalMat), head);
-    bezel.position.z = 1.3;
+    add(new THREE.Mesh(new THREE.SphereGeometry(.36, 40, 24), this.metalMat), head);            // the ball it turns on
+    // the hood in one piece, with cooling grooves round its back and a lip round the lens
+    const shell = add(new THREE.Mesh(turned([[0, -1.14], [.38, -1.08, .16], [.5, -.8, .1], [.5, -.62], [.45, -.6], [.45, -.52], [.5, -.5], [.5, -.42], [.45, -.4], [.45, -.32], [.5, -.3],
+      [.5, .1, .1], [.58, .5, .12], [.6, 1.14, .02], [.65, 1.17, .02], [.65, 1.33, .04], [.57, 1.35, .02], [.545, 1.27]]).rotateX(Math.PI / 2), this.metalMat), head);
     const bulbMat = new THREE.MeshPhysicalMaterial({ color: '#2a2420', roughness: .08, clearcoat: 1, emissive: '#ffd2a1', emissiveIntensity: 0 });
     own.add(bulbMat);
     const lens = new THREE.Mesh(new THREE.CircleGeometry(.54, 48), bulbMat);
@@ -2209,7 +2517,7 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
     head.add(lens);
     this.bulbMat = bulbMat;
     this.lampLens = lens;
-    for (const m of [collar, shell, lens, cap]) m.userData.act = 'lamp';
+    for (const m of [collar, shell, lens]) m.userData.act = 'lamp';
     lens.userData.live = true;                       // its place is read every frame
     // the lamp sits at the light's origin: its own parts must not shadow the beam
     post.traverse((o) => { o.castShadow = false; });
@@ -2236,7 +2544,8 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
       fragmentShader: `uniform vec3 uColor; uniform float uStrength; varying float vT; varying vec3 vN; varying vec3 vV;
         void main() {
           float facing = abs(dot(normalize(vN), normalize(vV)));
-          float a = uStrength * pow(facing, 1.8) * smoothstep(0., .18, vT) * (1. - smoothstep(.62, 1., vT)) * (1.15 - .6 * vT);
+          float a = uStrength * facing * facing * facing * facing *      // thins out toward its edge with no line there
+            smoothstep(0., .18, vT) * (1. - smoothstep(.62, 1., vT)) * (1.15 - .6 * vT);
           // drawn after tone mapping, into the sRGB frame: the light is encoded the way the frame is
           gl_FragColor = vec4(pow(uColor * a * a, vec3(1. / 2.2)), 1.);
         }`,
@@ -2276,7 +2585,7 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
     this.strobeU = { uStrobe: { value: 0 }, uTurn: { value: 0 }, uSmear: { value: 0 }, uDrift: { value: new THREE.Vector2() }, uSharp: { value: new THREE.Vector2() } };
     const at = new THREE.Vector3(C.x - 9.6, PLATTER.y + .9, C.z + 12.6);
     this.rimMat.onBeforeCompile = (sh) => {
-      Object.assign(sh.uniforms, this.strobeU, { uStrobeAt: { value: at } });
+      Object.assign(sh.uniforms, SKY, this.strobeU, { uStrobeAt: { value: at } });
       sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vStrobeW;')
         .replace('#include <begin_vertex>', '#include <begin_vertex>\nvStrobeW = (modelMatrix * vec4(transformed, 1.)).xyz;');
       sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>
@@ -2341,6 +2650,117 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
     this.lidVel = 0;
   }
 
+  // What the deck stands on when you step back into the room: a table of our own, or the photo's, on which we lay only what the
+  // deck adds to it: its shadows, its image in the polish, and the grain that brings the blurred top into focus around it.
+  // Both lie level under the camera, whichever way the deck is turned on them.
+  buildTable() {
+    const g = this.ground = new THREE.Group(); g.visible = false; this.scene.add(g);
+    const mirror = this.tableMirror = new Mirror(0, 3);
+    this.tableU = { uGloss: { value: 0 }, uShown: { value: 0 }, uWash: { value: 0 }, uTint: { value: new THREE.Color('#ffffff') }, uGrain: { value: this.WHITE }, uGrainBy: { value: 0 }, uKey: { value: .36 }, uSheen: { value: .7 } };
+    const shared = `#include <common>${MIRROR_GLSL}
+      uniform sampler2D uGrain; uniform float uGloss, uShown, uWash, uGrainBy, uKey, uSheen; uniform vec3 uTint;
+      // the deck's image in the top, more blurred the further it falls from the deck's foot
+      vec4 inPolish(vec2 at, float facing) {
+        vec2 q = abs(at) - vec2(${PL.w / 2}, ${PL.d / 2}); float s = max(0., max(q.x, q.y));
+        float lod = (1. - uGloss) * 4.6 + s * .16 * (1.3 - uGloss);
+        return mirrored(gl_FragCoord.xy, lod) * uGloss * (.1 + .9 * pow(1. - facing, 2.6)) * (1. - smoothstep(14., 42., s));
+      }`;
+    const top = this.tableMat = new THREE.MeshPhysicalMaterial({ map: this.WHITE, normalMap: this.FLAT, normalScale: new THREE.Vector2(.4, .4), roughnessMap: this.WHITE, transparent: true });
+    top.defines.THE_TABLE = '';
+    top.onBeforeCompile = (sh) => {
+      Object.assign(sh.uniforms, SKY, this.tableU, mirror.u);
+      sh.fragmentShader = sh.fragmentShader.replace('#include <common>', shared)
+        .replace('#include <map_fragment>', '#include <map_fragment>\ndiffuseColor.rgb = mix(diffuseColor.rgb, vec3(.8, .75, .67) * (.72 + .4 * dot(diffuseColor.rgb, vec3(.3, .55, .15))), uWash);')     // limed: pale, the grain still showing
+        // seen this flat, a top mirrors the wall behind it more than the lights above that the picture of the room holds
+        .replace('#include <aomap_fragment>', `#include <aomap_fragment>
+          reflectedLight.indirectSpecular *= uSheen;
+          #ifdef USE_CLEARCOAT
+            clearcoatSpecularIndirect *= uSheen;
+          #endif`)
+        .replace('#include <opaque_fragment>', `
+          vec4 seen = inPolish((uFromView * vec4(-vViewPosition, 1.)).xz, max(0., dot(normalize(vViewPosition), normal)));
+          outgoingLight = outgoingLight * (1. - seen.a) + seen.rgb; diffuseColor.a = uShown;
+          #include <opaque_fragment>`);
+    };
+    const board = new THREE.Mesh(boxUV(new RoundedBoxGeometry(340, 3.6, 200, 3, .5), 340, 3.6, 200).translate(0, -1.8, 100), top);
+    board.receiveShadow = true; board.castShadow = true;
+    const lay = this.layMat = new THREE.MeshStandardMaterial({ roughness: 1, transparent: true, depthWrite: false, toneMapped: false,
+      blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor });
+    lay.onBeforeCompile = (sh) => {
+      Object.assign(sh.uniforms, SKY, this.tableU, mirror.u);
+      sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec2 vCm;').replace('#include <uv_vertex>', '#include <uv_vertex>\nvCm = uv;');
+      sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `${shared}\nvarying vec2 vCm;`).replace('#include <opaque_fragment>', `
+          vec2 at = (uFromView * vec4(-vViewPosition, 1.)).xz;
+          float lit = 1.;
+          #if NUM_DIR_LIGHT_SHADOWS > 0
+            DirectionalLightShadow s0 = directionalLightShadows[0];
+            lit = getShadow(directionalShadowMap[0], s0.shadowMapSize, s0.shadowIntensity, s0.shadowBias, s0.shadowRadius, vDirectionalShadowCoord[0]);
+          #endif
+          float light = tableSeen(at) * (1. - uKey) + lit * uKey, shut = 1. - pow(light, 1. / 2.2);          // laid over the page's picture, so in its terms
+          // grain against its own average: lighter and darker streaks, close round the deck
+          vec3 w = vec3(.3, .55, .15);
+          float g = dot(texture2D(uGrain, vCm / 46.).rgb, w) / max(.02, dot(textureLod(uGrain, vCm / 46., 7.).rgb, w));
+          float by = uGrainBy * (1. - smoothstep(26., 78., length(at - vec2(0., 8.))));
+          float up = clamp((g - 1.) * by, 0., .5), down = clamp((1. - g) * by, 0., .6);
+          vec4 c = vec4(uTint * 1.7 * up, up);
+          c = vec4(c.rgb * (1. - down), c.a + down - c.a * down);
+          c = vec4(c.rgb * (1. - shut), c.a + shut - c.a * shut);
+          vec4 seen = inPolish(at, max(0., dot(normalize(vViewPosition), normal)));
+          c = vec4(c.rgb * (1. - seen.a) + seen.rgb, c.a + seen.a - c.a * seen.a);
+          gl_FragColor = c * uShown;`);
+    };
+    const film = new THREE.Mesh(boxUV(new THREE.PlaneGeometry(260, 150), 260, 150, 0).rotateX(-Math.PI / 2), lay);
+    { const uv = film.geometry.attributes.uv, p = film.geometry.attributes.position; for (let i = 0; i < uv.count; i++) uv.setXY(i, p.getX(i), -p.getZ(i)); }
+    film.position.y = .01; film.receiveShadow = true;
+    g.add(board, film); this.board = board; this.film = film;
+    this.noAO.push(film);
+  }
+
+  // Where the deck stands in the room, in pixels of the page: { x, y } the middle of its foot, `width` its width, `horizon` the
+  // eye level and `edge` the table's far edge; yaw and the table's kind as in ROOMS. `tint`: the photo's colour there.
+  setSeat(seat) {
+    this.seat = seat;
+    if (!seat) return;
+    const U = this.tableU, t = TABLES[seat.table];
+    U.uGloss.value = seat.gloss || 0; U.uWash.value = t?.wash || 0;
+    this.board.visible = !!t; this.film.visible = !t;
+    const kind = t ? seat.table : `photo:${seat.grain || ''}`;
+    if (seat.tint) U.uTint.value.setRGB(...seat.tint, THREE.SRGBColorSpace);
+    if (this.tableKind !== kind) {
+      this.tableKind = kind;
+      const m = this.tableMat, wrap = THREE.MirroredRepeatWrapping;
+      if (t) {
+        m.map = t.tex ? this.picture(asset(t.tex), { cm: 120, wrap }) : this.WHITE; m.normalMap = this.FLAT; m.roughnessMap = this.WHITE;
+        m.color.set(t.tint || t.color); m.roughness = t.roughness; m.clearcoat = this.T.full ? t.clearcoat : 0; m.clearcoatRoughness = t.clearcoatRoughness;
+        U.uSheen.value = t.env ?? .7;
+        if (t.pbr) {
+          const u = pbrUrls(t.pbr, this.T.pbr), cm = t.cm || 80, set = [this.picture(u.map, { cm }), this.picture(u.normal, { srgb: false, cm }), this.picture(u.rough, { srgb: false, cm })];
+          Promise.all(set.map((x) => x.loaded)).then(([ok, n, r]) => {
+            if (!ok || this.tableKind !== kind) return;
+            m.map = set[0]; m.normalMap = n ? set[1] : this.FLAT; m.roughnessMap = r ? set[2] : this.WHITE; m.color.set(t.pbrTint);
+            this.touch();
+          });
+        }
+      } else {
+        U.uGrainBy.value = 0;
+        if (seat.grain) {
+          const stone = seat.grain === 'stone', tex = stone ? (this.stone ||= stoneGrain()) : this.picture(asset(seat.grain), { wrap });
+          (tex.loaded || Promise.resolve(true)).then((ok) => { if (ok && this.tableKind === kind) { U.uGrain.value = tex; U.uGrainBy.value = stone ? .5 : .3; this.touch(); } });
+        }
+      }
+    }
+    this.touch();
+  }
+
+  // Step back from the deck until it stands in its room, or up to it again.
+  setAway(on, instant = false) {
+    if (on === !!this.awayOn && !instant) return;
+    this.awayOn = on;
+    this.awayAnim = instant ? null : { from: this.away || 0, to: on ? 1 : 0, t: 0 };
+    if (instant) this.away = on ? 1 : 0;
+    this.touch();
+  }
+
   // ---------- inputs from the app ----------
   setSpeed(rpm) {
     this.rpm = rpm === 45 ? 45 : rpm === 78 ? 78 : 33.333;
@@ -2369,6 +2789,7 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
     mat.normalMap = bump ? null : this.FLAT; mat.roughnessMap = this.WHITE;
     if (b.pbr) this.loadPbr(b, m.id);
     mat.color.set(b.tex ? (b.tint || '#ffffff') : b.color);
+    this.woodU.uWood.value = b.tex && !b.brushed && b.tex !== 'marble' ? 1 : 0;
     mat.roughness = b.roughness ?? .5;
     mat.metalness = b.metalness || 0;
     mat.clearcoat = b.clearcoat || .001;
@@ -2380,7 +2801,7 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
     this.look = m;
     this.tintHardware(m);
     this.matMat.map = m.mat === 'rubber' ? this.WHITE : photo(m.mat);
-    this.matMat.color.set(m.mat === 'rubber' ? '#121212' : m.mat === 'cork' ? '#c8a27a' : '#5a5a5c');
+    this.matMat.color.set(m.mat === 'rubber' ? '#121212' : m.mat === 'cork' ? '#cfc4b4' : '#5a5a5c');
     this.matMat.roughness = m.mat === 'rubber' ? .88 : 1;
     this.matMat.sheen = m.mat === 'felt' ? 1 : .01;
     this.matMat.sheenRoughness = .9; this.matMat.sheenColor.set('#8a8a8a');
@@ -2397,7 +2818,7 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
     const b = m.body;
     const metal = METALS[m.metal] || METALS.silver;
     for (const mm of this.metalMats) {
-      mm.color.set(metal.color).multiplyScalar(mm.userData.brushed ? .74 : 1);      // brushing swallows part of the light
+      mm.color.set(metal.color).multiplyScalar(mm.userData.brushed ? .56 : 1);      // brushing swallows part of the light
       mm.roughness = mm.userData.brushed ? .5 : mm.userData.rough ?? metal.roughness;
     }
     // engraved labels on the hardware and silkscreen on the body pick an ink that reads on them
@@ -2412,16 +2833,17 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
     this.vinyl = v;
     const m = this.recMat;
     if (m.map !== this.WHITE) m.map.dispose();
-    const map = pressingMap(v, this.labelImg);
+    const map = pressingMap(v, this.labelImg, () => this.touch());
     m.map = map || this.WHITE;
     if (v.kind === 'album') m.color.set(this.albumColor || '#8a5a3a');
     else if (v.kind === 'picture') m.color.set(map ? '#ffffff' : '#0b0b0c');
     else if (map) m.color.set('#ffffff');
     else m.color.set(v.color);
     // black vinyl returns little of the stylus lamp, a cream or marbled pressing far more than the eye would like
-    this.lampGain = map || v.kind === 'picture' ? .62 : 1.75 - 1.15 * Math.min(1, m.color.r * .5 + m.color.g * .9 + m.color.b * .2);
+    this.lampGain = map || v.kind === 'picture' ? .13 : 1.75 / (1 + 22 * (m.color.r * .5 + m.color.g * .9 + m.color.b * .2));
     const translucent = v.kind === 'translucent' || v.kind === 'album';
     m.transparent = translucent;
+    this.matMesh.receiveShadow = !translucent;      // lit through the vinyl; its shadow so close below it would only show as grain
     m.opacity = translucent ? v.opacity : 1;
     m.anisotropy = v.kind === 'picture' ? .25 : .9;
     m.clearcoat = v.kind === 'picture' ? .8 : .2;
@@ -2560,13 +2982,11 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
     if (!w || !h) return;
     this.renderer.setSize(w, h, false);
     const pr = this.renderer.getPixelRatio();
-    this.composer.setPixelRatio(pr);
-    this.composer.setSize(w, h);
     this.size = { w, h };
     const pw = Math.round(w * pr), ph = Math.round(h * pr);
-    this.sharpen.uniforms.texel.value.set(1 / pw, 1 / ph);
-    this.output.uniforms.texel.value.set(1 / pw, 1 / ph);
-    for (const m of this.mirrors) m.setSize(pw, ph);
+    for (const t of [this.sceneRT, this.postRT, this.accum, this.ao]) t.setSize(pw, ph);
+    for (const q of [this.sharpen, this.output]) q.material.uniforms.texel.value.set(1 / pw, 1 / ph);
+    for (const m of [...this.mirrors, this.tableMirror]) m.setSize(pw, ph);
   }
 
   setZoom(z) { this.zoomTarget = Math.max(.85, Math.min(3.2, z)); }
@@ -2585,7 +3005,7 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
     // zooming in drifts the aim from the deck's centre to the record and needle, and lowers the eye
     const zk = smooth(Math.max(0, Math.min(1, (this.zoom - 1) / 1.6))), sc = this.showcase;
     const el = (52 + introK * 7 + this.pointer.y * -3 + this.drift.y - zk * 9 - sc * 5) * Math.PI / 180;
-    const az = (11 + introK * 7 + this.pointer.x * 5 + this.drift.x + sc * 13) * Math.PI / 180;
+    const az = (this.side * (11 + introK * 7 + sc * 13) + this.pointer.x * 5 + this.drift.x) * Math.PI / 180;
     const st = stylusAt(this.armAngle);
     const target = (this.camTarget || (this.camTarget = new THREE.Vector3())).set(
       zk * ((C.x + st.x) / 2), 6 + zk * (REC_TOP - 6), 1.5 + zk * ((C.z + st.z) / 2 - 1.5));
@@ -2594,10 +3014,30 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
       target.y + dist * Math.sin(el),
       target.z + dist * Math.cos(az) * Math.cos(el),
     );
+    // where the deck sits on the page, by the point the camera looks at
+    let cx = reg.x + reg.w / 2, cy = reg.y + reg.h / 2, near = Math.max(6, dist * .3);   // tight near plane keeps the label free of z-fighting
+    this.camera.fov = 24;
+    const k = this.away || 0, seat = this.seat;
+    if (k > 0 && seat) {
+      // The room's own camera: level, as an interior is photographed, at the height and distance that put the deck's foot, its width and the
+      // horizon where the photo has them. On the way there everything moves at once, the deck's size evenly by eye.
+      const mix = (a, b) => a + (b - a) * k, lens = (deg) => H / 2 / Math.tan(deg * Math.PI / 360), f1 = lens(AWAY_FOV);
+      const d1 = PL.w * f1 / seat.width, h1 = (seat.y - seat.horizon) * d1 / f1, p = this.camera.position, r0 = p.length();
+      this.camera.fov = mix(24, AWAY_FOV);
+      const f = lens(this.camera.fov), r = f * Math.exp(mix(Math.log(r0 / lens(24)), Math.log(Math.hypot(d1, h1) / f1)));
+      const up = mix(Math.asin(p.y / r0), Math.atan2(h1, d1)), round = mix(Math.atan2(p.x, p.z), seat.yaw * Math.PI / 180);
+      p.set(r * Math.sin(round) * Math.cos(up), r * Math.sin(up), r * Math.cos(round) * Math.cos(up));
+      target.multiplyScalar(1 - k); target.y += h1 * k;
+      cx = mix(cx, seat.x + this.sway.x); cy = mix(cy, seat.horizon + this.sway.y);
+      near = Math.min(near, r * .2);
+      this.ground.rotation.y = round;
+      // the far edge of our own table
+      if (seat.edge) this.board.position.z = -Math.max(24, h1 * f1 / Math.max(4, seat.edge - seat.horizon) - d1);
+    }
     this.camera.lookAt(target);
     this.camera.aspect = W / H;
-    this.camera.near = Math.max(6, dist * .3);   // tight near plane keeps the label free of z-fighting
-    this.camera.setViewOffset(W, H, W / 2 - (reg.x + reg.w / 2), H / 2 - (reg.y + reg.h / 2), W, H);
+    this.camera.near = near;
+    this.camera.setViewOffset(W, H, W / 2 - cx, H / 2 - cy, W, H);
     this.viewFrame = [this.camera.view.offsetX, this.camera.view.offsetY, W, H];   // before any sub-pixel jitter
     this.camera.updateProjectionMatrix();
   }
@@ -2659,7 +3099,7 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
     if (this.canRest()) {
       this.stats.skipped++;
       // the deck rests; the dust in a lit beam keeps drifting, so only its pass runs again
-      if (this.beam.visible && !reduceMotion.matches && this.fxPass.frame) { this.fxPass.draw(this.renderer); this.stats.fx++; }
+      if (this.beam.visible && !reduceMotion.matches && this.picture0) { this.present(); this.stats.fx++; }
       return;
     }
     this.updateShadows();
@@ -2693,7 +3133,7 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
   // lamp post, knob, fader, selector and buttons. The platter and record spin about their own axis, so
   // their shadows never change while playing. Real moves redraw the big key and window maps every frame;
   // slow ones (the arm tracking a groove) a few times a second. The stylus lamp sits low and close, so
-  // its long shadow magnifies the arm's tracking and once-per-turn sway: its map follows every frame.
+  // its long shadow magnifies the arm's tracking and once-per-turn sway: its map follows those closely.
   updateShadows() {
     const key = this.key.shadow, lamp = this.lampLight.shadow, sun = this.sun.shadow;
     key.autoUpdate = lamp.autoUpdate = sun.autoUpdate = false;
@@ -2708,11 +3148,14 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
         this.keyShadowAt = t; this.shadowSig = now; this.stats.shadows++;
       }
     }
-    const arm = [this.armYaw.rotation.y, this.armPitch.rotation.z, this.lampLight.target.position.x, this.lampLight.target.position.z, this.lampLight.position.y];
-    // (every other frame on the light tier, where it would be an eighth of the frame)
-    if (this.T.fps < 60 && (this.lampSkip = !this.lampSkip)) return;
-    if (this.lampLevel > .003 && (!this.armSig || arm.some((v, i) => Math.abs(v - this.armSig[i]) > 1e-7))) lamp.needsUpdate = true;
-    this.armSig = arm;
+    // The light from around is so soft that its shade can wait for a millimetre of movement: every few seconds in
+    // a song. On a small GPU it takes a real slice of a frame, so there a moving part gets it every other one.
+    const was = this.shadeSig, far = was ? Math.max(...now.map((v, i) => Math.abs(v - was[i]))) : Infinity;
+    if (far > .3 && (this.T.dof || !was || (this.shadeSkip = !this.shadeSkip))) { this.shadeDirty = true; this.shadeSig = now; }
+    // the once-a-turn sway moves the stylus a fraction of a pixel per frame: a new map once its shadow has moved by a third of one
+    const arm = [this.armYaw.rotation.y * 23, this.armPitch.rotation.z * 23, this.lampLight.target.position.x, this.lampLight.target.position.z, this.lampLight.position.y];
+    if (this.lampLevel <= .003 || (this.armSig && !arm.some((v, i) => Math.abs(v - this.armSig[i]) > .004))) return;
+    lamp.needsUpdate = true; this.armSig = arm;
   }
 
   render() {
@@ -2734,22 +3177,47 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
     this.camera.updateMatrixWorld();
     this.restView = this.viewSig();
     this.aoCheck();
-    if (this.aoDirty && this.stats.drawn > 1) for (const m of this.mirrors) m.render(this.renderer, this.scene, this.camera, this.camTarget);
-    acc.enabled = still;
-    this.fxPass.enabled = this.beam.visible && still;           // keeps the frame, so the dust can move over it alone
-    this.output.uniforms.tAO.value = T.ao ? this.ao.pdRenderTarget.texture : null;
-    this.output.uniforms.aoAmount.value = this.ao.enabled ? .9 : 0;
+    const r = this.renderer, cam = this.camera, out = this.output.material.uniforms, sharp = this.sharpenAmount > .02;
+    r.info.reset();
+    if (this.shadeDirty) { this.shadeDirty = false; this.shade.render(r, this.scene); }
+    if (this.aoDirty && T.ao && this.stats.drawn > 1) for (const m of this.away > 0 ? [...this.mirrors, this.tableMirror] : this.mirrors) m.render(r, this.scene, cam, this.camTarget);
+    SKY.uFromView.value.copy(cam.matrixWorld);
+    r.setRenderTarget(this.sceneRT); r.render(this.scene, cam);
+    if (T.ao) this.ao.render(r);
+    out.tDiffuse.value = this.sceneRT.texture;
+    out.tAO.value = T.ao ? this.ao.pdRenderTarget.texture : this.WHITE;
     // the lens opens as the camera moves in, focused on the stylus
-    const cam = this.camera, tip = this.tip || (this.tip = new THREE.Vector3()), st = stylusAt(this.armAngle), h = this.renderer.domElement.height;
-    const open = T.dof && this.ao.enabled ? smooth(Math.max(0, Math.min(1, (this.zoom - 1.25) / 1.5))) : 0;
+    const tip = this.tip || (this.tip = new THREE.Vector3()), st = stylusAt(this.armAngle), h = r.domElement.height;
+    const open = T.dof && T.ao ? smooth(Math.max(0, Math.min(1, (this.zoom - 1.25) / 1.5))) : 0;
     tip.set(st.x, REC_TOP, st.z).applyMatrix4(cam.matrixWorldInverse);
-    this.output.uniforms.lens.value.set(cam.near, cam.far, -tip.z, open * h * LENS);
-    this.output.uniforms.tDepth.value = open ? this.ao.normalRenderTarget.depthTexture : null;
-    this.sharpen.enabled = this.sharpenAmount > .02;
-    this.sharpen.uniforms.amount.value = this.sharpenAmount;
-    this.renderer.info.reset();
-    this.composer.render();
-    if (this.beam.visible && !still) this.fxPass.light(this.renderer);   // moving: straight onto the screen, one copy less
+    out.lens.value.set(cam.near, cam.far, -tip.z, open * h * LENS);
+    out.tDepth.value = open ? this.ao.normalRenderTarget.depthTexture : null;
+    this.sharpen.material.uniforms.amount.value = this.sharpenAmount;
+    // straight onto the screen when nothing follows
+    r.setRenderTarget(still || sharp ? this.postRT : null); this.output.render(r);
+    this.picture0 = still ? acc.add(r, this.postRT.texture) : sharp ? this.postRT.texture : null;
+    if (this.picture0) this.present(); else this.airlight();
+  }
+
+  // The finished picture onto the screen, sharpened where it was drawn coarser than that, and the lamp's beam over it. A
+  // resting deck needs no more than this while the dust drifts.
+  present() {
+    const r = this.renderer, q = this.sharpenAmount > .02 ? this.sharpen : this.copy;
+    q.material.uniforms.tDiffuse.value = this.picture0;
+    r.setRenderTarget(null); q.render(r);
+    this.airlight();
+  }
+
+  // The stylus lamp's beam and the dust in it are drawn last, over the finished frame. They are soft light in the air with
+  // nothing to smooth, and the dust moves: still-frame accumulation smears the specks into trails, sharpening rings them.
+  airlight() {
+    if (!this.beam.visible) return;
+    const cam = this.camera, r = this.renderer, auto = r.autoClear;
+    // from the steady camera, without the sub-pixel jitter of accumulation
+    if (this.jittered) { cam.view.offsetX = this.viewBase.x; cam.view.offsetY = this.viewBase.y; cam.updateProjectionMatrix(); this.jittered = false; }
+    r.autoClear = false;
+    r.render(this.fxScene, cam);
+    r.autoClear = auto;
   }
 
   // ---------- simulation ----------
@@ -2823,6 +3291,7 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
     const sway = onRecord && this.platterVel > 1 && !calm ? (1 - this.lift) * Math.min(1, this.platterVel / 150) : 0;
     const th = this.platterAngle * Math.PI / 180;
     this.armYaw.rotation.y = -(90 + this.armAngle + sway * .06 * Math.sin(th)) * Math.PI / 180;
+    SKY.uArm.value.set(Math.cos(this.armYaw.rotation.y), -Math.sin(this.armYaw.rotation.y));
     // and the stylus rides its half millimetre of warp up and down
     const st = stylusAt(this.armAngle), rise = onRecord ? -((st.x - C.x) * Math.sin(rot) + (st.z - C.z) * Math.cos(rot)) * WARP * (1 - this.lift) : 0;
     this.armPitch.rotation.z = (this.lift * 3.4 + (onRecord ? 0 : .6) + sway * .035 * Math.sin(2 * th + 1)) * Math.PI / 180 + rise / ARM_L;
@@ -2886,7 +3355,7 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
     this.lampLight.position.copy(lens);
     this.lampLight.target.position.copy(aim);
     const warm = this.lampLevel * this.lampLevel * (3 - 2 * this.lampLevel);   // filament: slow start
-    this.lampLight.intensity = warm * (this.lampGain || 1) * 1100;
+    this.lampLight.intensity = warm * (this.lampGain || 1) * 275;
     this.bulbMat.emissiveIntensity = warm * 4.5;
     const show = warm > .003;
     this.beam.visible = show;
@@ -2895,9 +3364,11 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
       this.beam.position.copy(lens);
       this.beam.scale.set(rad, rad, L);
       this.beam.lookAt(aim);
-      this.beamMat.uniforms.uStrength.value = warm * .1;
+      this.beamMat.uniforms.uStrength.value = warm * .115;
       this.dustMat.uniforms.uStrength.value = warm * .9;
-      this.dustMat.uniforms.uPx.value = this.renderer.getPixelRatio();
+      // specks belong to the deck, not the screen: finer on a phone's small one, a little larger up close or on a 4K screen
+      const cam = this.camera, k = this.renderer.domElement.height / (48 * cam.position.distanceTo(this.camTarget || aim) * Math.tan(cam.fov * Math.PI / 360));
+      this.dustMat.uniforms.uPx.value = k < 1 ? Math.max(.6, k) : Math.sqrt(k);
       this.dustMat.uniforms.uTime.value = (this.dustMat.uniforms.uTime.value + dt) % 3600;   // a float loses its fine steps after days
       const seed = this.dust.geometry.attributes.seed.array, p = this.dust.geometry.attributes.position.array;
       for (let k = 0; k < p.length / 3; k++) {
@@ -2930,8 +3401,8 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
       if (!this.leds[k]) return;
       this.ledLevel[k] = approach(this.ledLevel[k] || 0, on ? 1 : 0, 10, dt);
       const { mat, halo } = this.leds[k], on1 = this.ledLevel[k];
-      mat.emissive.copy(color); mat.emissiveIntensity = on1 * 2;
-      halo.visible = on1 > .01; halo.material.color.copy(color).multiplyScalar(on1 * .34);
+      mat.emissive.copy(color); mat.emissiveIntensity = on1 * 3;
+      halo.visible = on1 > .01; halo.material.color.copy(color).multiplyScalar(on1 * .2);
     };
     for (const k of ['33', '45', '78']) setLed(k, this.loaded && this.speedSetting === k);
     setLed('power', this.loaded);
@@ -2959,6 +3430,20 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
     this.zoom = calm ? this.zoomTarget : approach(this.zoom, this.zoom1, 9, dt);
     this.show1 = approach(this.show1 || 0, this.showcaseTarget, 3.2, dt);
     this.showcase = calm ? this.showcaseTarget : approach(this.showcase, this.show1, 3.2, dt);
+    if (this.awayAnim) {
+      const a = this.awayAnim;
+      a.t += dt;
+      const k = calm ? 1 : Math.min(1, a.t / 1.5);
+      this.away = a.from + (a.to - a.from) * easeInOutCubic(k);
+      if (k >= 1) this.awayAnim = null;
+    }
+    // In the room the deck and the photo must not slide on each other: instead of the camera, the whole picture drifts, a pixel at a time
+    // (see onSway), so an OLED panel still rests.
+    const sx = calm ? 0 : Math.round(Math.sin(tSec / 53) * 7), sy = calm ? 0 : Math.round(Math.sin(tSec / 71) * 4);
+    if (sx !== this.sway.x || sy !== this.sway.y) { this.sway = { x: sx, y: sy }; this.onSway?.(sx, sy); }
+    this.ground.visible = this.away > .12 && !!this.seat;
+    const shown = this.tableU.uShown.value = smooth(Math.max(0, Math.min(1, (this.away - .3) / .55)));
+    for (const [q, o] of this.soft) { q.material.opacity = o * (1 - shown); q.visible = shown < 1; }
     if (this.regionAnim) {
       const a = this.regionAnim;
       a.t += dt;
@@ -2971,7 +3456,7 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
     const moving = [this.armAngle, this.lift, this.lidOpen, this.knob.rotation.y, this.fader?.position.z ?? 0, this.selector?.rotation.y ?? 0, this.lampUp, this.lampLevel, this.strobeLevel, Object.values(this.ledLevel).reduce((x, y) => x + y, 0), this.zoom, this.showcase, this.pointer.x, this.pointer.y];
     const prev = this.movingPrev;
     this.movingPrev = moving;
-    this.busy = this.platterVel > .3 || !!this.recordSwap || !!this.regionAnim || !!this.pressing || !!this.dragArm || !!this.dragPitch || !!this.dragVol
+    this.busy = this.platterVel > .3 || !!this.recordSwap || !!this.regionAnim || !!this.awayAnim || !!this.pressing || !!this.dragArm || !!this.dragPitch || !!this.dragVol
       || this.intro < 1 || !prev || moving.some((v, i) => Math.abs(v - prev[i]) > 1e-4);
   }
 }

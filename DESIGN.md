@@ -5,21 +5,35 @@ Warm and quiet: cream paper and warm ink (or the same roles inverted for dark ro
 ## Scene
 - Layout follows a two-column player: info, transport, search and lyrics on the left; the deck fills the right ~two thirds (`#deck-zone`), framed by `placeCamera()` in `js/deck3d.js`.
 - The deck is built at real scale in cm (45×35 cm plinth, 30.5 cm record, 10 cm label, 23 cm tonearm). Keep new parts in those units.
-- Reflections: the arm and the controls mirror a small stand-in of the deck (plinth, platter, record, label) under the room's picture (`renderProbes()`); chrome without it reads as tinted plastic. Room tint is halved in reflections, so silver stays silver. The plinth's clear coat and the record mirror what stands on them (`Mirror`, high and balanced tiers).
+- Reflections: the arm, its bearing and the controls each mirror a small stand-in of the deck (plinth, platter, record, label) under the room's picture (`renderProbes()`); chrome without it reads as tinted plastic. Room tint is halved in reflections, so silver stays silver. The plinth's clear coat and the record mirror what stands on them (`Mirror`, high and balanced tiers).
 - Close up (zoom past 1.25x, high tier) the picture has a shallow depth of field focused on the stylus; the default view stays sharp throughout.
-- Flat machined faces are crowned (`crown()`), so highlights roll across them.
+- Round metal parts are turned: `turned()` takes an outline of [radius, height, rounding] and lays it out in centimetres, so every edge is rounded and brushing and knurling have one scale and run the way the tool did. No bare `CylinderGeometry` for visible hardware: its razor edges and stretched textures are what looks like CG. Flat faces are crowned (`crown()`), so highlights roll across them.
+- Surfaces: brushed metal, polished chrome, knurling with dark valleys (`knurlMaps()`), black powder coat (`powderNormal()`), rubber. Slots are holes (`holeMat`), not grey paint.
 - Three's VSM shadows also draw every receiver as a caster: `castShadow = false` alone does not take a part out of the maps.
-- Light: a real photo-studio HDRI (Poly Haven `brown_photostudio_02`, CC0) for reflections and ambient light, an overhead rect-area softbox for long soft gradients, and one warm key light with soft shadows. A built-in dark reflection room is the fallback until the HDRI loads. The two lights without shadows (softbox, back light) are drawn into the reflections on the lighter tiers. Ground-truth AO (GTAOPass) darkens contacts and corners, laid on in the output step. Shadows land on an invisible catcher plane plus a soft contact shadow.
+- Light: one key light leads and casts the shadows; everything else only fills. The softbox and the glow from behind are painted into the picture the deck reflects, never added as lights of their own: a light without a shadow washes out contacts and turns silver into white paint. `FILL` and `FILL_BOX` hold the balance. The picture is a photo-studio HDRI (Poly Haven `brown_photostudio_02`, CC0) or the room's photo; `drawnStudio()` stands in until it loads.
+- Shade, three layers, each for what the others cannot see:
+  - `SkyShade`: how much of the sky each point of the deck's top and of the record sees past the parts on it, worked out from a height map from above. All tiers, no grain, independent of the view, redrawn only when a part moves. Only light from around is held back by it.
+  - `armShade()` / `armMirror()`: the arm's bearing as a handful of simple shapes in the shader, for the gaps between stacked parts and for what a metal part still mirrors past its neighbours. Compiled only into materials marked `among()`. When a part of the bearing changes size, change its shape in `armParts()` too, a hair smaller than the real one.
+  - Ground-truth AO on screen (GTAOPass, high and balanced) for the small rest, tinted by the surface so corners in oak are brown and not grey.
+- The shadow on the table falls away from the room's key light.
 - The plinth is laid out in centimetres and its veneer folds over the edges (`veneerUV()`): one grain scale on every side.
 - Wood bodies use scanned PBR sets (colour, normal, roughness) from Poly Haven under a clear coat; the Codex photo textures are the fallback and the swatches.
 - Camera sits slightly right of the deck so the deck turns toward the panel on the left.
 - Quality tiers and the frame-rate governor are described at `TIERS` and `govern()` in `js/deck3d.js`.
+- Close up the vinyl shows its grooves one by one and wood its pores; both fade out before they are finer than a pixel. Marbled and splatter pressings follow the press: the colours run outward from the label (`marbleMap()`, in a worker).
 - Record surface is generated: a radial profile (track gaps, rolled edge, groove strength) and a small map of loud and quiet passages with a little dust. Highlights stretch across the grooves, which gives the radial wedges; keep three's anisotropy direction pointing outward. The dead wax carries the run-out groove and a hand-scratched matrix number. The label is a separate disc, and the vinyl ring stops at its edge (no shared plane, no z-fighting).
 - Glass controls: translucent warm fill, a top sheen, a 1px light edge, backdrop blur. One primary control (play) in solid ink.
 
+## In the room
+- Zooming out past the full deck steps back (`setAway`): a level camera, as interiors are photographed, at the height and distance that put the deck's foot, its width and the horizon where `seat` in `ROOMS` says the photo has them. `drawFar()` places photo and seat with the same numbers, so they agree at every window size.
+- A photo with a table lends its own: the deck adds only its shadow, its image in the polish and the grain that brings the blurred top back into focus round it (`layMat`). Elsewhere a table of our own stands in front (`TABLES`, `tableMat`). To add a room, read `at`, `horizon` and, without a table, `edge` off the photo.
+- Nothing slides: pointer parallax and camera drift stop, and the whole picture moves a pixel at a time instead (`sway`), for OLED panels.
+- With the controls on the right the photo, its light and the deck's turn are mirrored, because every photo keeps its furniture on the left and the wall free for the deck.
+
 ## Details
 - Hardware finish (tonearm, headshell, platter rim, knobs, buttons) is chosen apart from the body (`prefs.metal`).
-- Headshell is an extruded, bevelled plate with mounting slots and screws; the cartridge has coloured leads, a cantilever and diamond; the counterweight carries a printed scale; a cue platform rises under the tube.
+- No part runs into another: where two meet there is a joint, as on the real thing. The headshell narrows into a round neck with a flange, then a rubber washer, then the arm's knurled nut.
+- Headshell is an extruded, bevelled plate with mounting slots, screws and an engraved name; the cartridge has coloured leads, a cantilever and diamond; the counterweight carries a printed scale; a cue platform rises under the tube.
 - Buttons are brushed aluminium with engraved labels; LEDs are domed lenses that spill a little light on the panel; body silkscreen (SPEED, POWER, PITCH) switches ink for light and dark bodies.
 - Clear-coated bodies carry faint swirl marks in the clear coat; shadows are soft variance shadow maps.
 - Dust cover: one rounded smoked-acrylic hood with a 5 mm wall and hinges, rendered inside then outside for correct layering.
