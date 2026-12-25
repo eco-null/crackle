@@ -50,12 +50,118 @@ THREE.ShaderChunk.lights_fragment_begin = THREE.ShaderChunk.lights_fragment_begi
 THREE.ShaderLib.physical.fragmentShader = THREE.ShaderLib.physical.fragmentShader
   .replace('saturate( dot( geometryClearcoatNormal, geometryViewDir ) )', 'max( .26, dot( geometryClearcoatNormal, geometryViewDir ) )');
 
-// Quality tiers. dpr: highest pixel ratio drawn; msaa: samples of the scene buffer (edge filters like SMAA
+// ---------- shadows ----------
+// A window or a bulb has a size, so a shadow starts sharp where a thing stands and opens up with the distance it falls;
+// one width for all of it looks cut out with scissors. Each lamp's depth map becomes a map of the average depth and its
+// spread, with a mip chain, and the light left at a point is read off it in two steps: how far above lies what is in the
+// way (over all the lamp could be seen past), then the share of the lamp that shows, over the width that distance gives
+// (variance soft shadow mapping, after Yang et al.). No grain, and the maps are only drawn again when something moves.
+// P: where the map's depth begins (cm), how deep it is, how fast the shadow opens (negative: parallel light), its size in pixels.
+// How wide the lights are: the main one a window or a shaded lamp across the room, the sun a little softer than it is, the
+// stylus lamp its lens (cm). SUN_R: how much of the table the sun's patch covers.
+const KEY_SIZE = .3, SUN_SIZE = .017, LAMP_SIZE = .45, SUN_R = 78;
+const SOFT = { uKeySoft: { value: new THREE.Vector4() }, uSpotSoft: { value: [new THREE.Vector4(), new THREE.Vector4()] } };
+const SOFT_GLSL = `
+  uniform vec4 uKeySoft, uSpotSoft[ 2 ];
+  float softShadow( sampler2D map, vec4 c, vec4 P, float strength ) {
+    vec2 uv = c.xy / c.w;
+    if ( uv.x < 0. || uv.x > 1. || uv.y < 0. || uv.y > 1. ) return 1.;
+    bool parallel = P.z < 0.;
+    float t = parallel ? c.z * P.y : c.w - P.x, unit = P.y * .5;
+    vec2 opens = parallel ? vec2( - P.z, 0. ) : vec2( P.z / ( c.w * c.w ), 1. / c.w );             // with the distance to what is in the way, and faster close to a lamp
+    #ifdef PLAIN_SHADOWS                    // the light tier: one width, four reads
+      float wide = max( 1.5 / P.w, opens.x * 2.2 ), lod = max( 0., log2( wide * P.w ) - .4 );
+      vec2 sum = .25 * ( textureLod( map, uv + vec2( wide, 0. ) * .5, lod ).rg + textureLod( map, uv - vec2( wide, 0. ) * .5, lod ).rg + textureLod( map, uv + vec2( 0., wide ) * .5, lod ).rg + textureLod( map, uv - vec2( 0., wide ) * .5, lod ).rg );
+    #else
+    float gap = min( 13., t * .75 ), reach = clamp( opens.x * gap * ( 1. + opens.y * gap ), 2. / P.w, .09 ), lod = max( 0., log2( reach * P.w ) - .6 );
+    // one wide look first: most of the deck is lit and done with it, and on a small GPU every further read of the full screen counts
+    vec2 m = textureLod( map, uv, lod + 1. ).rg;
+    float above = ( m.x + 1. ) * unit, under = max( 0., t - .1 - above ), v0 = max( ( m.y - m.x * m.x ) * unit * unit, 1e-3 ), hit = 1. - v0 / ( v0 + under * under );
+    if ( hit < .004 ) return 1.;
+    gap = max( .05, t - ( above - ( 1. - hit ) * t ) / hit );
+    float wide = clamp( opens.x * gap * ( 1. + opens.y * gap ), 1.2 / P.w, reach );
+    lod = max( 0., log2( wide * P.w ) - 1. );
+    vec2 sum = vec2( 0. );
+    for ( int i = 0; i < 8; i ++ ) {
+      float a = float( i ) * 2.3999632, r = sqrt( ( float( i ) + .5 ) / 8. ) * wide * .82;
+      sum += textureLod( map, uv + vec2( cos( a ), sin( a ) ) * r, lod ).rg;
+    }
+    sum /= 8.;
+    #endif
+    float d = t - .06 - ( sum.x + 1. ) * unit, v = max( ( sum.y - sum.x * sum.x ) * unit * unit, 4e-4 );
+    float lit = d <= 0. ? 1. : clamp( ( v / ( v + d * d ) - .06 ) / .94, 0., 1. );
+    return mix( 1., lit, strength );
+  }`;
+THREE.ShaderChunk.shadowmap_pars_fragment = THREE.ShaderChunk.shadowmap_pars_fragment.replace('float texture2DCompare(', `${SOFT_GLSL}\n\tfloat texture2DCompare(`);
+THREE.ShaderChunk.lights_fragment_begin = THREE.ShaderChunk.lights_fragment_begin
+  .replace(/getShadow\( spotShadowMap.*?vSpotLightCoord\[ i \] \)/, 'softShadow( spotShadowMap[ i ], vSpotLightCoord[ i ], uSpotSoft[ i ], spotLightShadow.shadowIntensity )')
+  .replace(/getShadow\( directionalShadowMap.*?vDirectionalShadowCoord\[ i \] \)/, 'softShadow( directionalShadowMap[ i ], vDirectionalShadowCoord[ i ], uKeySoft, directionalLightShadow.shadowIntensity )');
+
+// A lamp in the room stands a metre or two away, a window further: the side of the deck and of the table toward it is the brighter one.
+// The main light keeps its even rays for its shadow map and falls off with the square of the distance all the same. uKeyFrom: where it
+// stands, and how far from the deck.
+THREE.ShaderChunk.lights_fragment_begin = THREE.ShaderChunk.lights_fragment_begin
+  .replace('getDirectionalLightInfo( directionalLight, directLight );', `getDirectionalLightInfo( directionalLight, directLight );
+		#ifdef STANDARD
+			{ vec3 off = uKeyFrom.xyz - ( uFromView * vec4( geometryPosition, 1. ) ).xyz; directLight.color *= uKeyFrom.w * uKeyFrom.w / dot( off, off ); }
+		#endif`);
+// no shadow is looked up where a lamp does not reach or a face looks away from it
+THREE.ShaderChunk.lights_fragment_begin = THREE.ShaderChunk.lights_fragment_begin
+  .replaceAll('( directLight.visible && receiveShadow )', '( directLight.visible && receiveShadow && directLight.color.g > 1e-3 && dot( geometryNormal, directLight.direction ) > 0. )');
+
+class SoftShadows {
+  constructor(renderer) {
+    const maps = renderer.shadowMap, draw = maps.render, fine = renderer.extensions.has('OES_texture_float_linear') && renderer.extensions.has('EXT_color_buffer_float');
+    this.type = fine ? THREE.FloatType : THREE.HalfFloatType;
+    maps.type = THREE.BasicShadowMap;                       // plain depth; what follows is ours
+    this.pass = quad({ t: { value: null }, uNear: { value: 0 }, uFar: { value: 1 }, uParallel: { value: 0 } }, `#include <packing>
+      uniform sampler2D t; uniform float uNear, uFar, uParallel;
+      void main() {
+        ivec2 at = ivec2(gl_FragCoord.xy) * 2, last = textureSize(t, 0) - 1; vec2 sum = vec2(0.); float w = 0.;
+        for (int y = -1; y <= 2; y++) for (int x = -1; x <= 2; x++) {
+          float d = unpackRGBAToDepth(texelFetch(t, clamp(at + ivec2(x, y), ivec2(0), last), 0));
+          if (uParallel < .5) d = (uNear * uFar / (uFar - d * (uFar - uNear)) - uNear) / (uFar - uNear);       // evenly in centimetres
+          d = d * 2. - 1.;
+          float k = (x == 0 || x == 1 ? 1. : .5) * (y == 0 || y == 1 ? 1. : .5);
+          sum += vec2(d, d * d) * k; w += k;
+        }
+        gl_FragColor = vec4(sum / w, 0., 1.);
+      }`);
+    this.pass.material.blending = THREE.NoBlending;
+    maps.render = (lights, scene, camera) => {
+      if (!maps.autoUpdate && !maps.needsUpdate) return;
+      const due = lights.filter(({ shadow: s }) => s.autoUpdate || s.needsUpdate);
+      for (const { shadow: s } of due) { if (!s.map) { s.userData?.raw?.dispose(); s.userData = {}; } else s.map = s.userData.raw; }
+      draw.call(maps, lights, scene, camera);
+      for (const l of due) this.average(renderer, l);
+    };
+  }
+  average(renderer, light) {
+    const s = light.shadow, u = s.userData ||= {}, size = s.mapSize.x >> 1, { near, far } = s.camera, U = this.pass.material.uniforms;
+    u.raw = s.map;
+    if (u.soft?.width !== size) {
+      u.soft?.dispose();
+      u.soft = new THREE.WebGLRenderTarget(size, size, { type: this.type, format: THREE.RGFormat, depthBuffer: false, generateMipmaps: true, magFilter: THREE.LinearFilter, minFilter: THREE.LinearMipmapLinearFilter });
+    }
+    U.t.value = u.raw.texture; U.uNear.value = near; U.uFar.value = far; U.uParallel.value = light.isDirectionalLight ? 1 : 0;
+    const was = renderer.getRenderTarget();
+    renderer.setRenderTarget(u.soft); this.pass.render(renderer); renderer.setRenderTarget(was);
+    s.map = u.soft;
+  }
+  // `size`: how wide the lamp is, as the tangent of the angle it fills (parallel light) or in centimetres
+  static measure(light, size, P) {
+    const c = light.shadow.camera, px = light.shadow.mapSize.x >> 1;
+    P.set(c.near, c.far - c.near, light.isDirectionalLight ? -size / (c.right - c.left) : size / (2 * Math.tan(c.fov * Math.PI / 360)), px);
+  }
+}
+
+// Quality tiers. dpr: highest pixel ratio drawn; over: the lowest, finer than a plain screen shows, so that long near-level edges
+// and thin parts come out smooth; msaa: samples of the scene buffer (edge filters like SMAA
 // cost as much, even on a small integrated GPU, and break thin parts into dashes); dof: depth of field up close; ao: ambient occlusion on
 // screen, for the small parts (what stands on the deck shades it on every tier, see SkyShade); full: clearcoat, anisotropy and sheen;
 // shadow map sizes; fps: frame-rate ceiling while moving; pbr: resolution of the scanned wood.
 export const TIERS = {
-  high: { dpr: 2, msaa: 4, dof: true, ao: true, full: true, key: 2048, lamp: 1024, sun: 1024, fps: 60, pbr: '2k' },
+  high: { dpr: 2, over: 1.5, msaa: 4, dof: true, ao: true, full: true, key: 2048, lamp: 1024, sun: 1024, fps: 60, pbr: '2k' },
   balanced: { dpr: 1.5, msaa: 4, ao: true, full: true, key: 1024, lamp: 512, sun: 1024, fps: 60, pbr: '2k' },
   low: { dpr: 1.25, msaa: 2, ao: false, full: false, key: 1024, lamp: 512, sun: 512, fps: 30, pbr: '1k' },
 };
@@ -257,6 +363,7 @@ const MIRROR_GLSL = `
 
 // ---------- geometry constants (cm) ----------
 const PL = { w: 45, d: 35, h: 5.6, y0: 1.4 };            // plinth
+const EDGE = .55;                                         // how far its edges are rounded
 const TOP = PL.y0 + PL.h;                                 // plinth top surface
 const C = { x: -5, z: 0 };                                // spindle
 const PLATTER = { r: 15.6, h: 1.9, y: TOP + .3 };
@@ -338,7 +445,9 @@ export const LAYOUTS = {
 // One lamp leads and the rest only fill: how bright the softbox is in reflections, and how much light from around
 // lands on matte surfaces. More of either and shadows wash out, silver turns to white paint.
 const FILL_BOX = .5, FILL = .72;
-const SKY = { uSky: { value: null }, uFromView: { value: new THREE.Matrix4() }, uArm: { value: new THREE.Vector2(0, 1) } };
+const SKY = { uSky: { value: null }, uFromView: { value: new THREE.Matrix4() }, uArm: { value: new THREE.Vector2(0, 1) },
+  uStand: { value: 0 }, uTableSky: { value: new THREE.Color(0) }, uTableSun: { value: new THREE.Color(0) },
+  uTopSky: { value: new THREE.Color(0) }, uTopSun: { value: new THREE.Color(0) }, uVinyl: { value: new THREE.Color(0) }, uLabel: { value: new THREE.Color(0) }, uSunAt: { value: new THREE.Matrix4() }, uRoom: { value: new THREE.Color(1, 1, 1) }, uKeyFrom: { value: new THREE.Vector4(0, 300, 0, 300) } };
 class SkyShade {
   constructor() {
     const px = 6, near = { type: THREE.HalfFloatType, magFilter: THREE.NearestFilter, minFilter: THREE.NearestFilter };
@@ -413,10 +522,11 @@ class SkyShade {
 }
 // Every lit material of the deck reads it, and only for the light from around: lamps keep their own shadows. The
 // sides of a part near its foot see as little as the ground there. Below the top, the table takes the lower half of the view.
-THREE.MeshStandardMaterial.prototype.onBeforeCompile = (sh) => { Object.assign(sh.uniforms, SKY); };
+THREE.MeshStandardMaterial.prototype.onBeforeCompile = (sh) => { Object.assign(sh.uniforms, SKY, SOFT); };
 THREE.ShaderChunk.aomap_pars_fragment += `
 #ifdef STANDARD
   uniform sampler2D uSky; uniform mat4 uFromView; uniform vec2 uArm;                // uArm: which way the tonearm points
+  uniform float uStand; uniform vec3 uTableSky, uTableSun, uTopSky, uTopSun, uVinyl, uLabel, uRoom; uniform mat4 uSunAt; uniform vec4 uKeyFrom;      // what lies below a part, see below()
   // what a point of the table sees of the light around it past the deck: the plinth is a wall ${(PL.y0 + PL.h).toFixed(1)} cm high beside
   // it, and under it only the gap at the feet lets any in
   float tableSeen(vec2 at) {
@@ -467,7 +577,7 @@ THREE.ShaderChunk.aomap_pars_fragment += `
     #endif
     if (at.y > ${(REC_TOP - .3).toFixed(2)}) seen = mix(sky.g, 1., smoothstep(.1, 1.1, at.y - ${REC_TOP.toFixed(2)}));
     else if (at.y > ${(TOP - .5).toFixed(2)}) seen = mix(sky.r, 1., smoothstep(.7, 2.2, at.y - ${TOP.toFixed(2)}));
-    else seen = mix(.34, 1., smoothstep(0., ${(TOP - .5).toFixed(2)}, at.y)) * mix(.08, 1., smoothstep(-.95, -.2, n.y));          // and the underside looks at nothing else
+    else seen = mix(mix(.34, .66, uStand), 1., smoothstep(0., ${(TOP - .5).toFixed(2)}, at.y)) * mix(.08, 1., smoothstep(-.95, -.2, n.y));          // and the underside looks at nothing else
     return seen;
   }
 #endif
@@ -475,7 +585,7 @@ THREE.ShaderChunk.aomap_pars_fragment += `
 THREE.ShaderChunk.aomap_fragment += `
 #ifdef STANDARD
   float skyOpen = skySeen(nonPerturbedNormal);
-  reflectedLight.indirectDiffuse *= skyOpen * ${FILL};
+  reflectedLight.indirectDiffuse *= skyOpen * ${FILL} * uRoom;
   float mirrorOpen = mix(1., skyOpen, .4 + .6 * material.roughness);
   #ifdef AMONG_ARM
     vec3 at = (uFromView * vec4(-vViewPosition, 1.)).xyz, n = mat3(uFromView) * nonPerturbedNormal;
@@ -488,6 +598,74 @@ THREE.ShaderChunk.aomap_fragment += `
   #if defined( USE_SHEEN )
     sheenSpecularIndirect *= skyOpen;
   #endif
+#endif
+`;
+
+// Lacquer shows what it stands on, metal shows little else, and a sunlit table throws its light back up the deck's sides. The
+// picture of the room knows nothing of the things right beside a part, so where a reflection runs downward it is followed here to the
+// first flat thing it meets: the record, the deck's top round the platter, or the table. Each is as bright as it is at
+// that very spot, sun patches, leaf shadows and the shadows of the deck included. Compiled only into the metals and what
+// stands below the top (MEETS_DECK, set in buildDeck): in every material it would cost a third more start-up time.
+THREE.ShaderChunk.shadowmap_pars_fragment += `
+#ifdef MEETS_DECK
+  vec3 litSpot( vec3 at, float wide, vec3 sky, vec3 sun ) {             // wide: over how many centimetres
+    #if NUM_SPOT_LIGHT_MAPS > 0
+      vec4 c = uSunAt * vec4( at, 1. ); vec2 uv = c.xy / c.w;
+      if ( all( lessThan( abs( uv - .5 ), vec2( .5 ) ) ) ) {
+        vec4 P = uSpotSoft[ 0 ]; float part = wide / ${2 * SUN_R}., unit = P.y * .5;
+        vec2 m = textureLod( spotShadowMap[ 0 ], uv, log2( max( 1., part * P.w ) ) ).rg;
+        float d = c.w - P.x - .3 - ( m.x + 1. ) * unit, v = max( ( m.y - m.x * m.x ) * unit * unit, .01 );
+        sky += sun * textureLod( spotLightMap[ 0 ], uv, log2( max( 1., part * 1024. ) ) ).r * ( d <= 0. ? 1. : v / ( v + d * d ) );
+      }
+    #endif
+    return sky;
+  }
+  vec3 tableLight( vec2 at, float wide ) { return litSpot( vec3( at.x, 0., at.y ), wide, uTableSky * tableSeen( at ), uTableSun ); }
+  // rgb: what the ray from \`here\` along \`r\` meets below it, a: whether it meets anything. The light is looked up once, for the
+  // nearest of the three: as three lookups this takes some drivers half a minute to compile
+  vec4 below( vec3 here, vec3 r, float rough ) {
+    float dip = max( 1e-3, - r.y ), soft = .06 + rough * 1.3, run = here.y / dip, wide = .3 + run * soft;
+    vec3 at = vec3( here.xz + r.xz * run, 0. ), sun = uTableSun, sky = uTableSky * tableSeen( at.xy );
+    float met = uStand * ( 1. - smoothstep( 80., 190., run ) ), h = here.y - ${TOP.toFixed(2)};
+    if ( h > .02 ) {
+      float run2 = h / dip, wide2 = .1 + run2 * soft; vec2 p = here.xz + r.xz * run2, q = abs( p ) - vec2( ${PL.w / 2 - .3}, ${PL.d / 2 - .3} );
+      float on = 1. - smoothstep( - wide2, wide2, max( q.x, q.y ) ), clear = smoothstep( - wide2, wide2, distance( p, vec2( ${C.x}., 0. ) ) - ${(PLATTER.r + .52).toFixed(2)} );
+      sky = mix( sky, uTopSky * max( .05, clear * textureLod( uSky, vec2( p.x, - p.y ) / vec2( ${PL.w}., ${PL.d}. ) + .5, 0. ).r ), on );
+      sun = mix( sun, uTopSun * clear, on ); met = mix( met, 1., on );
+      if ( on > .5 ) { at = vec3( p, ${TOP.toFixed(2)} ); wide = wide2; }
+    }
+    h = here.y - ${REC_TOP.toFixed(2)};
+    if ( h > .02 ) {
+      float run3 = h / dip, wide3 = .1 + run3 * soft, ring = distance( here.xz + r.xz * run3, vec2( ${C.x}., 0. ) ), on = 1. - smoothstep( ${REC.r} - wide3, ${REC.r} + wide3, ring );
+      sky = mix( sky, mix( uLabel, uVinyl, smoothstep( ${REC.label}. - wide3, ${REC.label}. + wide3, ring ) ), on );
+      sun *= 1. - on; met = mix( met, 1., on );
+    }
+    return vec4( litSpot( at.xzy, wide, sky, sun ), met * smoothstep( .004, .05 + rough * .3, - r.y ) );
+  }
+#endif
+`;
+THREE.ShaderChunk.lights_fragment_maps += `
+#if defined( MEETS_DECK ) && defined( USE_ENVMAP )
+  {
+    vec3 here = ( uFromView * vec4( - vViewPosition, 1. ) ).xyz;
+    bool side = here.y < ${(TOP - .02).toFixed(2)};
+    if ( metalnessFactor > .5 || ( side && uStand > 0. ) ) {
+      vec3 n = mat3( uFromView ) * geometryNormal; float rough = material.roughness;
+      #ifdef USE_CLEARCOAT
+        n = mat3( uFromView ) * geometryClearcoatNormal; rough = material.clearcoatRoughness;
+      #endif
+      vec3 r = reflect( - ( mat3( uFromView ) * geometryViewDir ), n );
+      vec4 met = below( here, normalize( mix( r, n, rough * rough ) ), rough );
+      radiance = mix( radiance, met.rgb, met.a );
+      #ifdef USE_CLEARCOAT
+        clearcoatRadiance = mix( clearcoatRadiance, met.rgb, met.a );
+      #endif
+      if ( side ) {
+        float low = ( .5 - .5 * n.y ) * uStand;
+        iblIrradiance = iblIrradiance * ( 1. - .8 * low ) + 3.3 * low * tableLight( here.xz + n.xz * ( here.y * 1.7 + 2.5 ), 5. + here.y * 3. );
+      }
+    }
+  }
 #endif
 `;
 
@@ -793,7 +971,9 @@ function analyseRoom({ image, flipY }) {
   for (const p of top) { bc[0] += p.c[0] * p.l; bc[1] += p.c[1] * p.l; bc[2] += p.c[2] * p.l; bx += p.x * p.l; by += p.y * p.l; bl += p.l; }
   const n = px.length, mean = [sum[0] / n, sum[1] / n, sum[2] / n];
   const brightness = .2126 * mean[0] + .7152 * mean[1] + .0722 * mean[2];
-  return { ambient: chroma(mean), light: chroma(bc), side: bx / bl, height: by / bl, brightness, peak: bl / top.length };
+  // from what brightness on a thing in the photo shines by itself: in a white room most of the wall is as bright as a lamp in a dark one
+  const shines = Math.max(.45, px[Math.round(n * .07)].l);
+  return { ambient: chroma(mean), light: chroma(bc), side: bx / bl, height: by / bl, brightness, peak: bl / top.length, shines, room: new THREE.Vector3(...mean).lerp(new THREE.Vector3(1, 1, 1).multiplyScalar(brightness), .72) };
 }
 
 // The picture the deck reflects, drawn by the GPU. A room's photo is the wall behind the deck: it fills the
@@ -801,31 +981,36 @@ function analyseRoom({ image, flipY }) {
 // floor, and an inverse tone curve gives windows, lamps and fire back their real intensity. The studio's is a panorama and
 // only turned. `fill` adds the overhead softbox and the light from behind, neither of which casts a shadow, for the
 // tiers that do without them as lights. Every one has the same size: three builds that size into every shader, and another would compile the whole deck again.
-function skyPicture(renderer, pmrem, { map, turn = null, fill = null, flip = false }) {
+function skyPicture(renderer, pmrem, { map, turn = null, fill = null, flip = false, shines = .45, room = new THREE.Vector3() }) {
   const W = 1024, target = new THREE.WebGLRenderTarget(W, W / 2, { type: THREE.HalfFloatType, depthBuffer: false });
   target.texture.mapping = THREE.EquirectangularReflectionMapping;
   const pass = new FullScreenQuad(new THREE.ShaderMaterial({
-    uniforms: { map: { value: map }, turn: { value: (turn || 0) / (2 * Math.PI) }, boxAt: { value: BOX.at },
+    uniforms: { map: { value: map }, shines: { value: shines }, room: { value: room }, turn: { value: (turn || 0) / (2 * Math.PI) }, boxAt: { value: BOX.at },
       box: { value: fill?.box || new THREE.Vector3() }, back: { value: fill?.back || new THREE.Vector3() }, backAt: { value: fill?.backAt || BOX.at } },
     defines: turn == null ? { PHOTO: 1, FLIP: flip ? 1 : 0 } : {},
     vertexShader: QUAD_VS,
-    fragmentShader: `uniform sampler2D map; uniform float turn; uniform vec3 box, boxAt, back, backAt; varying vec2 vUv;
+    fragmentShader: `uniform sampler2D map; uniform float turn, shines; uniform vec3 room, box, boxAt, back, backAt; varying vec2 vUv;
       void main() {
         #ifdef PHOTO
           float y = 1. - vUv.y, u = FLIP == 1 ? abs(1. - 2. * vUv.x) : 1. - abs(1. - 2. * vUv.x);
           vec3 c = texture2D(map, vec2(u, 1. - clamp((y - .18) / .6, .01, .99)), 1.6).rgb;     // a little soft
           // walls stay as photographed (a little under, so black vinyl stays black); only the light
           // sources are expanded, up to 8x, which is what makes chrome and lacquer read as lit by them
-          float l = dot(c, vec3(.2126, .7152, .0722)), e = smoothstep(.45, .95, l);
+          float l = dot(c, vec3(.2126, .7152, .0722)), e = smoothstep(shines, shines + .5, l);
           // the photos are graded warm; mirrored in full, that tint turns silver into brass. The eye (and a
           // camera's white balance) takes a good part of it away
           c = mix(vec3(l), c, .5);
           // ceiling and floor are darker than the lit wall: fade the stretched rows away from the photo
           float fade = y < .18 ? .22 + .5 * y / .18 : y > .78 ? .3 + .4 * (1. - (y - .78) / .22) : 1.;
           c *= .7 * fade * (1. + 7. * e);
+          // the photo shows one side of the room. Mirrored, it would put a second window or fire behind the camera: there is only
+          // the rest of the room, its walls a quiet, paler mix of all the light in the picture
+          float front = smoothstep(-.15, .7, sin(6.2831853 * (vUv.x - .5)) * cos(3.1415927 * (vUv.y - .5)));
+          c = mix(c, room * (.55 + .75 * vUv.y), .78 * front);
         #else
           // the plain room is a sweep of cream paper: from the horizon down the deck mirrors that, not the studio's dark floor
-          vec3 c = mix(vec3(.5, .465, .41), texture2D(map, vec2(vUv.x + turn, vUv.y)).rgb, smoothstep(.42, .53, vUv.y));
+          float behind = smoothstep(.1, -.5, sin(6.2831853 * (vUv.x - .5)));
+          vec3 c = mix(vec3(.5, .465, .41) * (1. + .5 * behind), texture2D(map, vec2(vUv.x + turn, vUv.y)).rgb, smoothstep(.42 + .16 * behind, .53 + .26 * behind, vUv.y));
         #endif
         float phi = (vUv.x - .5) * 6.2831853, th = (vUv.y - .5) * 3.1415927;
         vec3 dir = vec3(cos(th) * cos(phi), sin(th), cos(th) * sin(phi)), n = normalize(boxAt);
@@ -846,51 +1031,82 @@ function skyPicture(renderer, pmrem, { map, turn = null, fill = null, flip = fal
 
 // the studio rig the deck was lit with before rooms had a say; also the plain backdrop's
 const STUDIO_RIG = {
-  key: new THREE.Color('#fff1df'), keyI: 2.3, keyPos: new THREE.Vector3(-48, 62, 30),
+  key: new THREE.Color('#fff1df'), keyI: 2.3, keyPos: new THREE.Vector3(-48, 62, 30), keyNear: new THREE.Vector3(-48, 62, 30),
   rim: new THREE.Color('#dfe8ff'), rimI: .55, rimPos: new THREE.Vector3(40, 45, -50),
-  box: new THREE.Color('#fff4e6'), boxI: 4.2, env: .9, flicker: 0,
+  box: new THREE.Color('#fff4e6'), boxI: 4.2, env: .9, flicker: 0, wide: KEY_SIZE, near: 300, tint: new THREE.Color(1, 1, 1),
   sun: new THREE.Color('#ffd9a8'), sunI: 0, sunPos: new THREE.Vector3(-80, 60, 10),
 };
-const cloneRig = (r) => ({ ...r, key: r.key.clone(), keyPos: r.keyPos.clone(), rim: r.rim.clone(), rimPos: r.rimPos.clone(), box: r.box.clone(), sun: r.sun.clone(), sunPos: r.sunPos.clone() });
+const up = (p) => p.y / p.length();
+// light falling on an upward surface without the sun, as three's lights would lay it there (softbox: 70 x 46 cm at 1 m)
+function lightOnTop(r) {
+  const lit = r.tint.clone().multiplyScalar(r.env * .16 * FILL), light = (c, k) => { lit.r += c.r * k / Math.PI; lit.g += c.g * k / Math.PI; lit.b += c.b * k / Math.PI; };
+  light(r.key, r.keyI * up(r.keyPos)); light(r.rim, r.rimI * up(r.rimPos) * FILL * FILL_BOX); light(r.box, r.boxI * .3 * FILL * FILL_BOX);
+  return lit;
+}
+// A place in the photo's own terms (x right, y up, z toward the camera, cm from the deck) in the deck's: the camera stands a little to
+// one side of it, and on the other with everything mirrored.
+function inView([x, y, z], side, far) {
+  const a = side * 16 * Math.PI / 180, c = Math.cos(a), d = Math.sin(a);
+  return new THREE.Vector3(x * side * c + z * d, y, z * c - x * side * d).setLength(far);
+}
+const cloneRig = (r) => ({ ...r, key: r.key.clone(), keyPos: r.keyPos.clone(), keyNear: r.keyNear.clone(), rim: r.rim.clone(), rimPos: r.rimPos.clone(), box: r.box.clone(), sun: r.sun.clone(), sunPos: r.sunPos.clone(), tint: r.tint.clone() });
 
-// Cookies for a room's window light: what the sun passes through before it lands on the deck.
-// White lets light through, black blocks it; edges are blurred like a real penumbra.
+// Cookies for a room's window light: what the sun passes through before it lands on the deck, drawn in centimetres as it falls there.
+// White lets light through, black blocks it. The further off a thing hangs, the softer its shadow: twigs are drawn in
+// three layers, near ones crisp, the ones behind them wide and pale.
 function goboTexture(kind) {
-  const S = 512, cv = document.createElement('canvas'); cv.width = cv.height = S;
-  const g = cv.getContext('2d');
+  const S = 1024, W = 2 * SUN_R, k = S / W, cv = document.createElement('canvas'); cv.width = cv.height = S;
+  let g = cv.getContext('2d'); const soft = (cm) => { g.filter = `blur(${(cm * k).toFixed(1)}px)`; };
   g.fillStyle = '#000'; g.fillRect(0, 0, S, S);
+  g.scale(k, k); g.translate(SUN_R, SUN_R);
   g.fillStyle = '#fff';
   let seed = 11;
-  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647, off = (v) => (rnd() - .5) * 2 * v;
   if (kind === 'blinds') {                 // wooden blinds: even slats, a hair of the cord ladder
     // the cookie is seen from the light, which stands to the deck's side: columns here land on the
     // deck as bands running left to right, like the ones the blinds throw on the wall in the photo
-    g.filter = 'blur(3px)';
-    for (let x = 10; x < S; x += 44) g.fillRect(x, 0, 27, S);
-    g.fillStyle = '#000'; g.filter = 'blur(1px)';
-    for (const y of [S * .3, S * .72]) g.fillRect(0, y, S, 3);
-  } else if (kind === 'panes') {           // a deep window: four panes and a thick mullion
-    g.filter = 'blur(5px)';
-    const m = 22, w = (S - 3 * m) / 2;
-    for (const x of [m, 2 * m + w]) for (const y of [m, 2 * m + w]) g.fillRect(x, y, w, w);
-  } else if (kind === 'leaves') {          // an olive branch outside: sun with small leaf shadows
-    g.fillRect(0, 0, S, S);
-    g.fillStyle = '#000'; g.filter = 'blur(4px)';
-    // leaves hang in sprays along a few twigs, so they cluster instead of spreading evenly. The deck
-    // fills the middle ~40 % of the light's view: the sprays start there
-    for (let k = 0; k < 12; k++) {
-      let x = S * (.2 + .5 * rnd()), y = S * (.2 + .5 * rnd());
-      const dir = rnd() * Math.PI * 2;
-      g.lineWidth = 3; g.strokeStyle = '#000';
-      g.beginPath(); g.moveTo(x, y); g.lineTo(x + Math.cos(dir) * 170, y + Math.sin(dir) * 170); g.stroke();
-      for (let i = 0; i < 16; i++) {
-        x += Math.cos(dir) * 11 + (rnd() - .5) * 30; y += Math.sin(dir) * 11 + (rnd() - .5) * 30;
-        g.beginPath(); g.ellipse(x, y, 16 + rnd() * 26, 6 + rnd() * 7, dir + (rnd() - .5) * 1.8, 0, Math.PI * 2); g.fill();
+    soft(.6);
+    for (let x = -SUN_R + 1; x < SUN_R; x += 10.6) g.fillRect(x, -SUN_R, 6.5, W);
+    g.fillStyle = '#000'; soft(.25);
+    for (const y of [-25, 27]) g.fillRect(-SUN_R, y, W, .7);
+  } else if (kind === 'panes') {           // a deep window: panes and a thick mullion
+    soft(1.1);
+    for (const x of [-114, -57, 2.7, 59]) for (const y of [-114, -57, 2.7, 59]) g.fillRect(x, y, 54, 54);
+  } else {                                 // sun through a tree outside: olive twigs, or the broad leaves of a climber
+    const olive = kind === 'olive', page = g;
+    g.fillRect(-SUN_R, -SUN_R, W, W);
+    const leaf = (x, y, a, len, wide) => {
+      g.save(); g.translate(x, y); g.rotate(a); g.scale(1, .55 + .45 * rnd());                 // seen more or less edge on
+      g.beginPath(); g.moveTo(0, 0);
+      if (olive) { g.quadraticCurveTo(len * .42, -wide, len, 0); g.quadraticCurveTo(len * .42, wide, 0, 0); }
+      else { g.bezierCurveTo(-len * .12, -wide * 1.15, len * .5, -wide * 1.2, len, 0); g.bezierCurveTo(len * .5, wide * 1.2, -len * .12, wide * 1.15, 0, 0); }
+      g.fill(); g.restore();
+    };
+    const twig = (x, y, a, long, depth = 0) => {
+      const step = olive ? 2.1 : 5.4, bend = off(.02);
+      for (let at = 0, side = 1; at < long; at += step, side = -side) {
+        const nx = x + Math.cos(a) * step, ny = y + Math.sin(a) * step, tip = 1 - .45 * at / long;
+        g.lineWidth = (olive ? .42 : .5) * tip; g.beginPath(); g.moveTo(x, y); g.lineTo(nx, ny); g.stroke();
+        x = nx; y = ny; a += bend + off(.09);
+        for (const d of olive ? [side, -side] : [side]) if (rnd() < .88) leaf(x, y, a + d * (.55 + rnd() * .6), (olive ? 4.2 + rnd() * 3 : 7 + rnd() * 5) * tip, (olive ? .75 : 3.6) * tip * (.8 + rnd() * .4));
+        if (!depth && rnd() < (olive ? .2 : .1)) twig(x, y, a + side * (.5 + rnd() * .4), long * .45, 1);
       }
+    };
+    // [blur, how dark, twigs as x, y, direction, length]: from two sides, the middle left open for the sun
+    const far = [[-74, -40, .5, 60], [70, -66, 2.5, 60], [-60, 62, -.7, 54], [66, 40, -2.7, 58], [-10, -78, 1.2, 40]];
+    const mid = [[-80, 6, .16, 62], [-52, -76, 1.0, 58], [78, 8, 3.0, 50], [30, 80, -1.9, 46], [76, -30, 2.75, 60]];
+    const near = [[-78, -18, .34, 74], [-20, -80, 1.35, 52], [80, -8, 2.9, 44], [-70, 46, -.32, 50], [52, 76, -2.1, 44]];
+    for (const [blur, dark, twigs] of [[1.5, .42, far], [.75, .66, mid], [.34, .84, near]]) {
+      // a layer is drawn sharp and blurred once as a whole: leaf by leaf it takes twenty seconds
+      const sheet = document.createElement('canvas'); sheet.width = sheet.height = S;
+      g = sheet.getContext('2d'); g.setTransform(page.getTransform()); g.lineCap = 'round';
+      for (const [x, y, a, long] of twigs) twig(x, y, a, long);
+      page.save(); page.setTransform(1, 0, 0, 1, 0, 0); page.filter = `blur(${((olive ? blur : blur * 1.5) * k).toFixed(1)}px)`; page.globalAlpha = dark;
+      page.drawImage(sheet, 0, 0); page.restore();
     }
   }
   const t = new THREE.CanvasTexture(cv);
-  t.colorSpace = THREE.SRGBColorSpace;
+  t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
   return t;
 }
 
@@ -1384,8 +1600,8 @@ export class Turntable {
     this.renderer.toneMapping = THREE.NeutralToneMapping;
     this.renderer.toneMappingExposure = 1.02;
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.VSMShadowMap;
     this.renderer.shadowMap.autoUpdate = true;     // gated per light in loop(): each map is redrawn only when needed
+    new SoftShadows(this.renderer);
     this.maxAniso = this.renderer.capabilities.getMaxAnisotropy();
     // asking the driver for a shader's error log waits for that shader: only with ?debug
     this.renderer.debug.checkShaderErrors = new URLSearchParams(location.search).has('debug');
@@ -1490,6 +1706,15 @@ export class Turntable {
     t.userData.key = key;
     return t;
   }
+  // a surface's average colour, once its picture is there
+  static tone(color, image) {
+    if (!image) return color.clone();
+    const cv = document.createElement('canvas'); cv.width = cv.height = 8;
+    const g = cv.getContext('2d'); g.drawImage(image, 0, 0, 8, 8);
+    const d = g.getImageData(0, 0, 8, 8).data, c = [0, 0, 0];
+    for (let i = 0; i < d.length; i++) if (i % 4 < 3) c[i % 4] += srgbToLinear(d[i]) / 64;
+    return new THREE.Color(...c).multiply(color);
+  }
   forget(t) { this.textures.delete(t.userData.key); t.dispose(); }
 
   // Scanned wood set (colour, normal, roughness); swapped in once all three maps are decoded.
@@ -1504,6 +1729,7 @@ export class Turntable {
       mat.roughness = b.roughness ?? 1;
       mat.color.set(b.pbrTint || '#ffffff');
       this.pbrReady = id;
+      this.bodyTone = Turntable.tone(mat.color, set[0].image);
       this.touch(); this.probeSoon();
     });
   }
@@ -1514,10 +1740,7 @@ export class Turntable {
     key.target.position.set(0, 0, 0);
     key.castShadow = true;
     key.shadow.mapSize.set(2048, 2048);
-    Object.assign(key.shadow.camera, { left: -42, right: 42, top: 42, bottom: -42, near: 20, far: 220 });
-    key.shadow.bias = -.0006;
-    key.shadow.radius = 7;
-    key.shadow.blurSamples = 16;
+    Object.assign(key.shadow.camera, { left: -44, right: 44, top: 44, bottom: -44 });
     key.shadow.normalBias = .03;
     this.scene.add(key, key.target);
     this.key = key;
@@ -1528,11 +1751,7 @@ export class Turntable {
     const sun = new THREE.SpotLight('#ffd9a8', 0, 0, .5, .2, 0);
     sun.castShadow = true;
     sun.shadow.mapSize.set(1024, 1024);
-    Object.assign(sun.shadow.camera, { near: 40, far: 260 });
-    sun.shadow.bias = -.0005;
     sun.shadow.normalBias = .03;
-    sun.shadow.radius = 2;
-    sun.shadow.blurSamples = 8;
     sun.visible = false;
     this.scene.add(sun, sun.target);
     this.sun = sun;
@@ -1582,11 +1801,8 @@ export class Turntable {
   renderProbes() {
     this.probeAt = null;
     if (!this.sky || !this.look) return;
-    const r = this.rigTarget, up = (p) => p.y / p.length();
-    // light falling on an upward surface, as three's lights would lay it there (softbox: 70 x 46 cm at 1 m)
-    const lit = new THREE.Color().setScalar(r.env * .16 * FILL);
-    const light = (c, k) => { lit.r += c.r * k / Math.PI; lit.g += c.g * k / Math.PI; lit.b += c.b * k / Math.PI; };
-    light(r.key, r.keyI * up(r.keyPos)); light(r.rim, r.rimI * up(r.rimPos) * FILL * FILL_BOX); light(r.box, r.boxI * .3 * FILL * FILL_BOX); light(r.sun, r.sunI * .4);
+    const r = this.rigTarget;
+    const lit = lightOnTop(r); lit.add(r.sun.clone().multiplyScalar(r.sunI * .4 / Math.PI));
     const scene = new THREE.Scene(), all = [];
     const put = (geo, opts, tint, y, x = 0, z = 0) => {
       const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial(opts));
@@ -1605,6 +1821,7 @@ export class Turntable {
     put(new THREE.CylinderGeometry(PLATTER.r, PLATTER.r, PLATTER.h, 64, 1, true), { color: metal }, lit.clone().multiplyScalar(.6), PLATTER.y + PLATTER.h / 2, C.x, C.z);
     put(flatDisc(REC.r), { map: this.recMat.map?.image ? this.recMat.map : null, color: this.recMat.color }, lit.clone().addScalar(.02), REC_TOP, C.x, C.z);
     put(flatDisc(REC.label), { map: this.labelMat.map, color: '#ffffff' }, lit, REC_TOP + .05, C.x, C.z);
+    if (this.awayOn && this.tableTone) put(flatDisc(170), { color: this.tableTone }, this.board.visible ? lit : new THREE.Color(1, 1, 1), 0);
     const old = this.probes;
     this.probes = [[2, REC_TOP + 1.9, 1.5], [17.4, TOP + 1.6, 7], [PIV.x, TOP + 3.4, PIV.z + 1.5]].map(([x, y, z]) => {
       scene.position.set(-x, -y, -z); dome.position.set(x, y, z);
@@ -1652,7 +1869,6 @@ export class Turntable {
       light.shadow.mapSize.set(size, size);
       light.shadow.map?.dispose(); light.shadow.map = null;
     }
-    this.lampLight.shadow.blurSamples = T.full ? 12 : 6;
     this.touch();
     this.applyTierMaterials();
     this.fresh = true;
@@ -1664,7 +1880,7 @@ export class Turntable {
   // pixel ratio from the tier and the governor's scale; sharpening follows how far below the screen it is
   resizePixels() {
     const dpr = window.devicePixelRatio || 1;
-    const pr = Math.max(.6, Math.min(dpr, this.T.dpr) * SCALES[this.scaleIx]);
+    const pr = Math.max(.6, Math.min(Math.max(dpr, this.T.over || 0), this.T.dpr) * SCALES[this.scaleIx]);
     this.renderer.setPixelRatio(pr);
     this.sharpenAmount = Math.min(1, Math.max(0, 1 - pr / dpr) * 1.8);
     this.resize();
@@ -1676,6 +1892,11 @@ export class Turntable {
   // record keeps its anisotropy, its two highlight wedges are what make it a record.
   applyTierMaterials() {
     const full = this.T.full;
+    this.scene.traverse(({ material: m }) => {
+      if (!m?.defines || !('STANDARD' in m.defines) || full !== ('PLAIN_SHADOWS' in m.defines)) return;
+      if (full) delete m.defines.PLAIN_SHADOWS; else m.defines.PLAIN_SHADOWS = '';
+      m.needsUpdate = true;
+    });
     for (const m of [this.bodyMat, this.matMat, this.labelMat]) {
       const u = m.userData;
       if (!full && !u.full && (m.clearcoat || m.anisotropy || m.sheen)) {
@@ -1814,7 +2035,7 @@ export class Turntable {
       t.sunI = L.gobo ? (L.sunI ?? 2.6) : 0;
       if (!L.gobo) return;
       t.sun.set(L.sun || '#ffd9a8');
-      t.sunPos.set(...(L.sunAt || [-80, 60, 10])); t.sunPos.x *= this.side;
+      t.sunPos.copy(inView(L.sunAt || [-80, 60, 0], this.side, 340));      // far enough for its rays to run almost parallel
       this.sun.map = this.gobo(L.gobo);
     };
     sunlight();                            // known at once; the rest waits for the photo
@@ -1823,21 +2044,29 @@ export class Turntable {
       if (L.key) t.key.set(L.key);
       if (L.rim) t.rim.set(L.rim);
       if (L.keyI) t.keyI *= L.keyI;
+      if (L.fill) t.env *= L.fill;
+      if (L.sky) { const c = new THREE.Color(L.sky); t.tint.multiply(c.multiplyScalar(1 / (.2126 * c.r + .7152 * c.g + .0722 * c.b))); }
+      if (L.keyAt) t.keyPos.copy(inView(L.keyAt, this.side, 95));
+      // Seen from above, a window behind the deck would mirror straight into the camera and turn black vinyl silver: up close
+      // its light comes from overhead, and goes back to the window as the deck steps into the room
+      t.keyNear = L.keyAt?.[2] < -10 ? inView([L.keyAt[0], L.keyAt[1], 16], this.side, 95) : t.keyPos.clone();
+      t.wide = L.wide ?? KEY_SIZE; t.near = L.near ?? (t.wide < .25 ? 130 : 300);
       if (L.rimI) t.rimI *= L.rimI;
       if (L.boxI) t.boxI *= L.boxI;
       sunlight();
     };
     if (!room.img) {
-      this.roomEnv = null;
+      this.roomEnv = null; this.daylight = .9;
       Object.assign(this.rigTarget, cloneRig(STUDIO_RIG), { flicker });
       tune();
       this.useEnvironment(this.studio);
       return;
     }
     const light = (a) => {
+      this.daylight = smooth(Math.max(0, Math.min(1, (a.brightness - .12) / .26)));
       const white = new THREE.Color(1, 1, 1), B = Math.sqrt(a.brightness);
       Object.assign(this.rigTarget, {
-        key: white.clone().lerp(a.light, .34),
+        key: white.clone().lerp(a.light, .5),
         keyI: Math.max(1.6, Math.min(3, 1.3 + 2.9 * B)),
         keyPos: new THREE.Vector3(-58 + 116 * a.side, 52 + 18 * (1 - a.height), 26),
         rim: white.clone().lerp(a.light, .6),
@@ -1847,7 +2076,10 @@ export class Turntable {
         boxI: Math.max(1.6, Math.min(5.2, 1.4 + 9 * a.brightness)),
         env: Math.max(.6, Math.min(.95, .5 + .7 * B)),
         flicker,
+        // reflections carry half of the room's colour, or silver turns to brass; matte surfaces take on more of it
+        tint: white.clone().lerp(a.ambient.clone().multiplyScalar(1 / (.2126 * a.ambient.r + .7152 * a.ambient.g + .0722 * a.ambient.b)), .14),
         sun: this.rigTarget.sun, sunPos: this.rigTarget.sunPos,
+        keyNear: this.rigTarget.keyNear,
       });
       tune();
     };
@@ -1861,7 +2093,7 @@ export class Turntable {
         const a = analyseRoom(photo);
         if (room.flip) a.side = 1 - a.side;
         light(a);
-        const env = { ...skyPicture(this.renderer, this.pmrem, { map: photo, flip: room.flip, fill: this.fillPicture(this.rigTarget) }), a };
+        const env = { ...skyPicture(this.renderer, this.pmrem, { map: photo, flip: room.flip, shines: a.shines, room: a.room, fill: this.fillPicture(this.rigTarget) }), a };
         this.roomEnvs.set(id, env);
         this.forget(photo);
         use(env);
@@ -1875,25 +2107,48 @@ export class Turntable {
   stepRig(dt, calm) {
     const r = this.rig, t = this.rigTarget, k = calm ? 1 : 1 - Math.exp(-2.6 * dt);
     let moved = 0;
-    for (const c of ['key', 'rim', 'box', 'sun']) r[c].lerp(t[c], k);
-    for (const v of ['keyPos', 'rimPos', 'sunPos']) { moved += r[v].distanceTo(t[v]); r[v].lerp(t[v], k); }
-    for (const n of ['keyI', 'rimI', 'boxI', 'env', 'flicker', 'sunI']) r[n] += (t[n] - r[n]) * k;
+    for (const c of ['key', 'rim', 'box', 'sun', 'tint']) r[c].lerp(t[c], k);
+    for (const v of ['keyPos', 'keyNear', 'rimPos', 'sunPos']) { moved += r[v].distanceTo(t[v]); r[v].lerp(t[v], k); }
+    for (const n of ['keyI', 'rimI', 'boxI', 'env', 'flicker', 'sunI', 'wide', 'near']) r[n] += (t[n] - r[n]) * k;
     // the window light comes on once its shaders are there, and fades in from nothing then
     const sunOn = r.sunI > .01;
     if (sunOn !== this.sun.visible) {
       if (!this.warmed.has(sunOn)) this.compile(sunOn, false);
       if (this.programsReady()) { this.sun.visible = sunOn; this.touch(); } else r.sunI = sunOn ? .011 : 0;
     }
+    if (this.awayAnim && r.keyNear.distanceTo(r.keyPos) > 1) this.touch();          // the light moves along
     if (moved > .05) this.touch();
     this.lively = moved > .01 || r.flicker > .01 || r.key.manhattanDistanceTo?.(t.key) > .003
       || Math.abs(t.keyI - r.keyI) + Math.abs(t.boxI - r.boxI) + Math.abs(t.sunI - r.sunI) + Math.abs(t.env - r.env) > .004;
     // fire never burns steady: three slow, incommensurate waves, a few percent deep
     const ts = performance.now() / 1000;
     const fl = 1 + r.flicker * (.05 * Math.sin(ts * 7.3) + .035 * Math.sin(ts * 12.9 + 1.7) + .03 * Math.sin(ts * 2.3 + .4));
-    this.key.color.copy(r.key); this.key.intensity = r.keyI * fl; this.key.position.copy(r.keyPos); this.key.position.z += 34 * (this.away || 0);          // seen level, the lamp stands more behind the viewer
-    this.floorShadow.position.x = -4.4 * r.keyPos.x / r.keyPos.y; this.floorShadow.position.z = -2.6 * r.keyPos.z / r.keyPos.y;   // away from the light
+    this.key.color.copy(r.key); this.key.intensity = r.keyI * fl; this.key.position.lerpVectors(r.keyNear, r.keyPos, this.away || 0);
+    const at = this.key.position; this.floorShadow.position.x = -4.4 * at.x / at.y; this.floorShadow.position.z = -2.6 * at.z / at.y;   // away from the light
     this.sun.color.copy(r.sun); this.sun.intensity = r.sunI; this.sun.position.copy(r.sunPos);
-    this.scene.environmentIntensity = r.env * (1 + (fl - 1) * .5) * (1 + .3 * (this.away || 0));
+    // each shadow map just deep enough for the deck and the table round it, and as wide a lamp as its room would have
+    for (const [light, deep] of [[this.key, 66], [this.sun, 84]]) {
+      const d = light.position.length(), c = light.shadow.camera;
+      if (light === this.sun) light.angle = Math.atan(SUN_R / d);
+      if (Math.abs(c.near - d + deep) > .01) { c.near = d - deep; c.far = d + deep; c.updateProjectionMatrix(); }
+    }
+    // how bright the things under a part are, for its reflections (see below())
+    const away = this.away || 0, tone = this.tableTone, K = Object.fromEntries(Object.entries(SKY).map(([k, u]) => [k, u.value]));
+    const lit = lightOnTop(r), sun = r.sun.clone().multiplyScalar(r.sunI * up(r.sunPos) / Math.PI), body = this.bodyTone ||= new THREE.Color(.3, .3, .3);
+    K.uRoom.copy(r.tint); K.uKeyFrom.set(...at.clone().setLength(r.near).toArray(), r.near);
+    K.uTopSky.copy(lit).multiply(body); K.uTopSun.copy(sun).multiply(body);
+    K.uVinyl.copy(lit).multiplyScalar(.12).add(lit.clone().multiply(this.recMat.color)); K.uLabel.copy(lit).add(sun).multiply(this.labelTone ||= new THREE.Color(.45, .4, .34));
+    SKY.uStand.value = tone ? away : 0;
+    if (tone && away) {
+      if (this.board.visible) { K.uTableSky.copy(lit).multiply(tone); K.uTableSun.copy(sun).multiply(tone); }
+      else { K.uTableSky.copy(tone).lerp(new THREE.Color().setScalar(.2126 * tone.r + .7152 * tone.g + .0722 * tone.b), .3); K.uTableSun.setScalar(0); }          // the photo's table is lit already; its tint held back like the room's
+    }
+    K.uSunAt.copy(this.sun.shadow.matrix);
+    const [first, second] = SOFT.uSpotSoft.value;
+    SoftShadows.measure(this.key, r.wide, SOFT.uKeySoft.value);
+    if (this.sun.visible) { SoftShadows.measure(this.sun, SUN_SIZE * this.sun.position.length(), first); SoftShadows.measure(this.lampLight, LAMP_SIZE, second); }        // three puts the one with a cookie first
+    else SoftShadows.measure(this.lampLight, LAMP_SIZE, first);
+    this.scene.environmentIntensity = r.env * (1 + (fl - 1) * .5);
   }
 
   buildDeck() {
@@ -1907,8 +2162,8 @@ export class Turntable {
     const chrome = new THREE.MeshPhysicalMaterial({ metalness: 1, roughness: .07, color: '#f2f2f4' });
     chrome.userData.rough = .07;
     this.metalMats.push(chrome);
-    const darkSatin = new THREE.MeshPhysicalMaterial({ color: '#111112', roughness: .55, metalness: .2, clearcoat: .3, clearcoatRoughness: .4 });
-    const rubber = new THREE.MeshPhysicalMaterial({ color: '#0e0e0f', roughness: .92 });
+    const darkSatin = new THREE.MeshPhysicalMaterial({ color: '#1c1c1e', roughness: .55, metalness: .2, clearcoat: .3, clearcoatRoughness: .4 });
+    const rubber = new THREE.MeshPhysicalMaterial({ color: '#1d1d1e', roughness: .86 });
     // the hardware's surfaces: brushed and knurled metal, black powder coat, the white of an index line
     const br = brushedMaps(), kn = knurlMaps();
     const brushed = this.brushedMat = new THREE.MeshPhysicalMaterial({ metalness: 1, roughness: 1, roughnessMap: br.rough, normalMap: br.normal, normalScale: new THREE.Vector2(.3, .3), anisotropy: .62, anisotropyRotation: Math.PI / 2 });
@@ -1916,7 +2171,7 @@ export class Turntable {
     const knurled = this.knurledMat = new THREE.MeshPhysicalMaterial({ metalness: 1, roughness: .44, map: kn.tone, normalMap: kn.normal, normalScale: new THREE.Vector2(.75, .75) });
     knurled.userData.rough = .44;
     this.metalMats.push(brushed, knurled);
-    const powder = this.powderMat = new THREE.MeshPhysicalMaterial({ color: '#17171a', roughness: .56, normalMap: powderNormal(), normalScale: new THREE.Vector2(.5, .5) });
+    const powder = this.powderMat = new THREE.MeshPhysicalMaterial({ color: '#252528', roughness: .56, normalMap: powderNormal(), normalScale: new THREE.Vector2(.5, .5) });
     this.indexMat = new THREE.MeshPhysicalMaterial({ color: '#f1ede4', roughness: .5 });
     this.holeMat = new THREE.MeshBasicMaterial({ color: '#020202' });      // looking into a slot
     const add = (mesh, parent = deck) => { mesh.castShadow = true; mesh.receiveShadow = true; parent.add(mesh); return mesh; };
@@ -1939,10 +2194,10 @@ export class Turntable {
 
     // plinth on a recessed dark base, with isolation feet
     // (brushing runs left to right and stretches highlights across itself)
-    this.bodyMat = new THREE.MeshPhysicalMaterial({ color: '#ffffff', anisotropyRotation: Math.PI / 2, clearcoatNormalMap: lacquerWaves(), clearcoatNormalScale: new THREE.Vector2(.006, .006) });
+    this.bodyMat = new THREE.MeshPhysicalMaterial({ color: '#ffffff', anisotropyRotation: Math.PI / 2, clearcoatNormalMap: lacquerWaves(), clearcoatNormalScale: new THREE.Vector2(.0022, .0022) });
     this.woodU = { uPore: { value: br.rough }, uWood: { value: 0 } };
     this.bodyMat.onBeforeCompile = (sh) => {
-      Object.assign(sh.uniforms, SKY, this.woodU, this.mirrors[0].u);
+      Object.assign(sh.uniforms, SKY, SOFT, this.woodU, this.mirrors[0].u);
       sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec2 vCm;').replace('#include <uv_vertex>', '#include <uv_vertex>\nvCm = uv;');
       sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>${MIRROR_GLSL}
           varying vec2 vCm; uniform sampler2D uPore; uniform float uWood;`)
@@ -1961,7 +2216,7 @@ export class Turntable {
           onTop = mirrored(gl_FragCoord.xy, 4.) * level * metalnessFactor * .7;                 // brushed metal: a broad, soft one
           radiance = radiance * (1. - onTop.a) + onTop.rgb;`);
     };
-    this.plinth = add(new THREE.Mesh(veneerUV(new RoundedBoxGeometry(PL.w, PL.h, PL.d, 5, .9), PL.w, PL.h, PL.d, .9), this.bodyMat));
+    this.plinth = add(new THREE.Mesh(veneerUV(new RoundedBoxGeometry(PL.w, PL.h, PL.d, 5, EDGE), PL.w, PL.h, PL.d, EDGE), this.bodyMat));
     this.plinth.position.y = PL.y0 + PL.h / 2;
     const base = add(new THREE.Mesh(new RoundedBoxGeometry(PL.w - 1.6, .9, PL.d - 1.6, 3, .3), darkSatin));
     base.position.y = PL.y0 - .2;
@@ -2011,7 +2266,7 @@ export class Turntable {
       color: '#0b0b0c', map: this.WHITE, roughness: 1, anisotropy: .9, clearcoat: .2, clearcoatRoughness: .12, specularIntensity: .9,
     });
     this.recMat.onBeforeCompile = (sh) => {
-      Object.assign(sh.uniforms, SKY, this.recU, this.mirrors[1].u);
+      Object.assign(sh.uniforms, SKY, SOFT, this.recU, this.mirrors[1].u);
       sh.fragmentShader = sh.fragmentShader
         .replace('#include <common>', `#include <common>
 uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
@@ -2019,7 +2274,12 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
           vec2 discAt = vUv - .5;
           float discR = length(discAt);
           vec2 outward = discAt / max(discR, 1e-4);
-          vec4 groove = texture2D(uProfile, vec2(discR * 2., .5), .6);
+          // (softer where the rings are seen flat, before and behind the spindle: where a song ends the shine jumps within less than a pixel, and the
+          // ring would break into dashes. At the sides they stay crisp)
+          float flatly = smoothstep(.5, .12, dot(normalize(vNormal), normalize(vViewPosition))) * smoothstep(.3, .85, fwidth(discR) / max(1e-6, length(fwidth(vUv))));
+          vec4 groove = texture2D(uProfile, vec2(discR * 2., .5), .6 + 2.1 * flatly);
+          // seen flat, the step at the end of a song is thinner than a pixel and half of it faces away from the eye: it would break into white dashes
+          groove.b *= 1. - smoothstep(.012, .045, fwidth(discR) * ${(2 * REC.r).toFixed(1)});
           vec2 detail = texture2D(uDetail, vUv).rg;
           float music = smoothstep(.5, .95, groove.g), dust = detail.g;
           float roughnessFactor = roughness * (groove.r + (detail.r - .5) * .17 * music);
@@ -2048,7 +2308,13 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
           #ifdef USE_CLEARCOAT
             clearcoatRadiance = clearcoatRadiance * (1. - above.a) + above.rgb;
           #endif
-          }`)
+          }
+          // seen this flat, one wall of a groove hides much of the next: only the smooth wax between two songs mirrors in full
+          float walls = 1. - music * mix(.12, .38, pow(1. - saturate(dot(geometryNormal, geometryViewDir)), 3.));
+          radiance *= walls;
+          #ifdef USE_CLEARCOAT
+            clearcoatRadiance *= walls;
+          #endif`)
         // three stretches a highlight along this direction: across the grooves, the two wedges of a real record
         .replace('#include <lights_physical_fragment>', THREE.ShaderChunk.lights_physical_fragment
           .replace('vec2 anisotropyV = anisotropyVector;', 'vec2 anisotropyV = outward * groove.g * anisotropyVector.x;'));
@@ -2088,6 +2354,7 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
     this.buildLid();
     this.buildTable();
     for (const part of [pGroup, this.armPitch, this.cueGroup, deck]) fuse(part);
+    for (const m of [...this.metalMats, this.bodyMat, darkSatin, rubber]) m.defines.MEETS_DECK = '';
     this.findPickables();
     this.drawOrder();
   }
@@ -2107,6 +2374,7 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
     this.deck.traverse((o) => { if (o.isMesh && o !== this.plinth && !o.material.transparent && box.setFromObject(o).max.y > TOP + .05) o.layers.enable(1); });
     for (const o of [this.armYaw, this.lampPost, this.spindle]) o?.traverse((m) => m.layers.enable(2));
     this.deck.traverse((o) => { if (o.isMesh && !o.material.transparent) o.layers.enable(3); });      // and all of it in the table
+    this.scene.traverse((o) => { if (o.isMesh) o.material.shadowSide = THREE.FrontSide; });         // the side toward the lamp: how high a thing stands sets how soft its shadow falls
   }
 
   findPickables() {
@@ -2121,7 +2389,7 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
     const among = (m) => { m.defines.AMONG_ARM = ''; return m; };                          // shaded by the parts around it, see skySeen
     const own = (m, set) => { const c = m.clone(); this.metalMats.push(c); sets[set].push(c); return set === 'base' ? among(c) : c; };
     const knurled = this.knurledMat, brushed = this.brushedMat, powder = among(this.powderMat.clone()), Y = new THREE.Vector3(0, 1, 0);
-    const rubber = among(new THREE.MeshPhysicalMaterial({ color: '#161617', roughness: .6, normalMap: powder.normalMap, normalScale: new THREE.Vector2(.25, .25) }));
+    const rubber = among(new THREE.MeshPhysicalMaterial({ color: '#2a2a2b', roughness: .55, normalMap: powder.normalMap, normalScale: new THREE.Vector2(.25, .25) }));
     const satin = own(this.metalMat, 'base'), polished = own(chrome, 'base'), cut = own(brushed, 'base'), grip = own(knurled, 'base');
     const print = among(new THREE.MeshPhysicalMaterial({ map: scaleRingTexture(), roughness: .45, clearcoat: .6, clearcoatRoughness: .2 }));
 
@@ -2528,12 +2796,9 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
     this.lampLight.castShadow = true;
     this.lampLight.shadow.mapSize.set(1024, 1024);
     Object.assign(this.lampLight.shadow.camera, { near: .5, far: 70 });
-    this.lampLight.shadow.bias = -.0004;
     // the lamp grazes the record, whose warp takes the angle lower still at some point of every turn: with less than
     // a millimetre of allowance the vinyl shades itself there, in stripes
     this.lampLight.shadow.normalBias = .12;
-    this.lampLight.shadow.radius = 4;
-    this.lampLight.shadow.blurSamples = 12;
 
     // the beam itself, faintly visible in the air: an open cone with view-dependent density
     const coneGeo = new THREE.ConeGeometry(1, 1, 64, 1, true).translate(0, -.5, 0).rotateX(-Math.PI / 2);
@@ -2585,7 +2850,7 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
     this.strobeU = { uStrobe: { value: 0 }, uTurn: { value: 0 }, uSmear: { value: 0 }, uDrift: { value: new THREE.Vector2() }, uSharp: { value: new THREE.Vector2() } };
     const at = new THREE.Vector3(C.x - 9.6, PLATTER.y + .9, C.z + 12.6);
     this.rimMat.onBeforeCompile = (sh) => {
-      Object.assign(sh.uniforms, SKY, this.strobeU, { uStrobeAt: { value: at } });
+      Object.assign(sh.uniforms, SKY, SOFT, this.strobeU, { uStrobeAt: { value: at } });
       sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vStrobeW;')
         .replace('#include <begin_vertex>', '#include <begin_vertex>\nvStrobeW = (modelMatrix * vec4(transformed, 1.)).xyz;');
       sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>
@@ -2597,9 +2862,17 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
           }`)
         .replace('#include <map_fragment>', `
           vec4 dots = texture2D(map, vMapUv);
-          diffuseColor.rgb *= mix(dots.rgb, blurred(vMapUv.y), uSmear);`)
+          diffuseColor.rgb *= mix(dots.rgb, blurred(vMapUv.y), uSmear);
+          // the marks of the lathe: fine rings, each a little brighter or duller than the next
+          float ring = vMapUv.y * 58., near = 1. - smoothstep(.3, .8, fwidth(ring)), a = fract(sin(floor(ring) * 78.233) * 43758.547), b = fract(sin((floor(ring) + 1.) * 78.233) * 43758.547);
+          diffuseColor.rgb *= 1. + (mix(a, b, smoothstep(.2, .8, fract(ring))) - .5) * .16 * near;`)
+        // and they draw every reflection out upward and downward: the rim shows the light and dark of the room along its round, not a clear image
+        .replace('#include <lights_fragment_maps>', `#include <lights_fragment_maps>
+          vec3 tall = vec3(0.), upward = (viewMatrix * vec4(0., 1., 0., 0.)).xyz;
+          for (int i = 0; i < 3; i++) tall += getIBLRadiance(geometryViewDir, normalize(geometryNormal + upward * (.14 + .17 * float(i))), .34);
+          radiance = mix(radiance, tall / 3., .46);`)
         .replace('#include <emissivemap_fragment>', `
-          float strobeD = max(0., 1. - distance(vStrobeW, uStrobeAt) / 6.);
+          float strobeD = max(0., 1. - distance(vStrobeW, uStrobeAt) / 5.);
           float upper = step(.5, vMapUv.y);
           vec2 held = vec2(vMapUv.x + uTurn + mix(uDrift.x, uDrift.y, upper), vMapUv.y);
           vec3 seen = mix(blurred(vMapUv.y), textureGrad(map, held, dFdx(vMapUv), dFdy(vMapUv)).rgb, mix(uSharp.x, uSharp.y, upper));
@@ -2656,7 +2929,7 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
   buildTable() {
     const g = this.ground = new THREE.Group(); g.visible = false; this.scene.add(g);
     const mirror = this.tableMirror = new Mirror(0, 3);
-    this.tableU = { uGloss: { value: 0 }, uShown: { value: 0 }, uWash: { value: 0 }, uTint: { value: new THREE.Color('#ffffff') }, uGrain: { value: this.WHITE }, uGrainBy: { value: 0 }, uKey: { value: .36 }, uSheen: { value: .7 } };
+    this.tableU = { uGloss: { value: 0 }, uShown: { value: 0 }, uWash: { value: 0 }, uTint: { value: new THREE.Color('#ffffff') }, uGrain: { value: this.WHITE }, uGrainBy: { value: 0 }, uKey: { value: .36 }, uSheen: { value: .7 }, uBoards: { value: 0 } };
     const shared = `#include <common>${MIRROR_GLSL}
       uniform sampler2D uGrain; uniform float uGloss, uShown, uWash, uGrainBy, uKey, uSheen; uniform vec3 uTint;
       // the deck's image in the top, more blurred the further it falls from the deck's foot
@@ -2665,12 +2938,26 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
         float lod = (1. - uGloss) * 4.6 + s * .16 * (1.3 - uGloss);
         return mirrored(gl_FragCoord.xy, lod) * uGloss * (.1 + .9 * pow(1. - facing, 2.6)) * (1. - smoothstep(14., 42., s));
       }`;
-    const top = this.tableMat = new THREE.MeshPhysicalMaterial({ map: this.WHITE, normalMap: this.FLAT, normalScale: new THREE.Vector2(.4, .4), roughnessMap: this.WHITE, transparent: true });
+    const top = this.tableMat = new THREE.MeshPhysicalMaterial({ map: this.WHITE, normalMap: this.FLAT, normalScale: new THREE.Vector2(.4, .4), roughnessMap: this.WHITE, clearcoat: this.T.full ? .1 : 0, transparent: true });     // coated from the start: one shader for every table
     top.defines.THE_TABLE = '';
     top.onBeforeCompile = (sh) => {
-      Object.assign(sh.uniforms, SKY, this.tableU, mirror.u);
-      sh.fragmentShader = sh.fragmentShader.replace('#include <common>', shared)
-        .replace('#include <map_fragment>', '#include <map_fragment>\ndiffuseColor.rgb = mix(diffuseColor.rgb, vec3(.8, .75, .67) * (.72 + .4 * dot(diffuseColor.rgb, vec3(.3, .55, .15))), uWash);')     // limed: pale, the grain still showing
+      Object.assign(sh.uniforms, SKY, SOFT, this.tableU, mirror.u);
+      sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec2 vCm;').replace('#include <uv_vertex>', '#include <uv_vertex>\nvCm = uv;');
+      sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `${shared}\nvarying vec2 vCm; uniform float uBoards;`)
+        // solid boards glued side by side: each cut from another part of the tree and a shade apart, the joints a fine dark line
+        .replace('#include <map_fragment>', `
+          vec2 cut = vec2(0.); float shade = 1., joint = 0.;
+          if (uBoards > 0.) {
+            float n = floor(vCm.y / uBoards), h = fract(sin(n * 12.9898) * 43758.547), h2 = fract(h * 57.31), end = (vCm.x + h * 260.) / 170., e = abs(fract(end) - .5);
+            float s = min(fract(vCm.y / uBoards), 1. - fract(vCm.y / uBoards)) * uBoards, px = fwidth(vCm.y), one = floor(end);
+            h = fract(h + one * .377); h2 = fract(h2 + one * .611);
+            cut = vec2(h * 3.7, h2 * 5.3); shade = .9 + .2 * h2;
+            joint = max((1. - smoothstep(.05, .05 + max(.09, px), s)) * min(1., .16 / px), (1. - smoothstep(.04, .04 + fwidth(vCm.x), (.5 - e) * 170.)) * .8);
+          }
+          vec4 wood = textureGrad(map, vMapUv + cut, dFdx(vMapUv), dFdy(vMapUv));
+          diffuseColor *= wood;
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.79, .745, .68) * (.52 + .8 * dot(wood.rgb, vec3(.3, .55, .15))), uWash);              // limed: pale, the grain still showing
+          diffuseColor.rgb *= shade * (1. - .55 * joint);`)
         // seen this flat, a top mirrors the wall behind it more than the lights above that the picture of the room holds
         .replace('#include <aomap_fragment>', `#include <aomap_fragment>
           reflectedLight.indirectSpecular *= uSheen;
@@ -2679,7 +2966,8 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
           #endif`)
         .replace('#include <opaque_fragment>', `
           vec4 seen = inPolish((uFromView * vec4(-vViewPosition, 1.)).xz, max(0., dot(normalize(vViewPosition), normal)));
-          outgoingLight = outgoingLight * (1. - seen.a) + seen.rgb; diffuseColor.a = uShown;
+          outgoingLight = outgoingLight * (1. - seen.a) + seen.rgb;
+          float edge = 200. - vCm.y; diffuseColor.a = uShown * smoothstep(0., fwidth(vCm.y) * 3., edge);          // out of focus, like the wall behind it
           #include <opaque_fragment>`);
     };
     const board = new THREE.Mesh(boxUV(new RoundedBoxGeometry(340, 3.6, 200, 3, .5), 340, 3.6, 200).translate(0, -1.8, 100), top);
@@ -2687,16 +2975,19 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
     const lay = this.layMat = new THREE.MeshStandardMaterial({ roughness: 1, transparent: true, depthWrite: false, toneMapped: false,
       blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor });
     lay.onBeforeCompile = (sh) => {
-      Object.assign(sh.uniforms, SKY, this.tableU, mirror.u);
+      Object.assign(sh.uniforms, SKY, SOFT, this.tableU, mirror.u);
       sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec2 vCm;').replace('#include <uv_vertex>', '#include <uv_vertex>\nvCm = uv;');
       sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `${shared}\nvarying vec2 vCm;`).replace('#include <opaque_fragment>', `
           vec2 at = (uFromView * vec4(-vViewPosition, 1.)).xz;
           float lit = 1.;
           #if NUM_DIR_LIGHT_SHADOWS > 0
-            DirectionalLightShadow s0 = directionalLightShadows[0];
-            lit = getShadow(directionalShadowMap[0], s0.shadowMapSize, s0.shadowIntensity, s0.shadowBias, s0.shadowRadius, vDirectionalShadowCoord[0]);
+            lit = softShadow(directionalShadowMap[0], vDirectionalShadowCoord[0], uKeySoft, directionalLightShadows[0].shadowIntensity);
           #endif
-          float light = tableSeen(at) * (1. - uKey) + lit * uKey, shut = 1. - pow(light, 1. / 2.2);          // laid over the page's picture, so in its terms
+          float sunlit = 1.;
+          #if NUM_SPOT_LIGHT_MAPS > 0
+            sunlit = 1. - .42 * (1. - softShadow(spotShadowMap[0], vSpotLightCoord[0], uSpotSoft[0], 1.));
+          #endif
+          float light = (tableSeen(at) * (1. - uKey) + lit * uKey) * sunlit, shut = 1. - pow(light, 1. / 2.2);          // laid over the page's picture, so in its terms
           // grain against its own average: lighter and darker streaks, close round the deck
           vec3 w = vec3(.3, .55, .15);
           float g = dot(texture2D(uGrain, vCm / 46.).rgb, w) / max(.02, dot(textureLod(uGrain, vCm / 46., 7.).rgb, w));
@@ -2707,7 +2998,7 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
           c = vec4(c.rgb * (1. - shut), c.a + shut - c.a * shut);
           vec4 seen = inPolish(at, max(0., dot(normalize(vViewPosition), normal)));
           c = vec4(c.rgb * (1. - seen.a) + seen.rgb, c.a + seen.a - c.a * seen.a);
-          gl_FragColor = c * uShown;`);
+          gl_FragColor = c * uShown * smoothstep(0., 24., min(130. - abs(vCm.x), 75. - abs(vCm.y)));       // no edge where it ends`);
     };
     const film = new THREE.Mesh(boxUV(new THREE.PlaneGeometry(260, 150), 260, 150, 0).rotateX(-Math.PI / 2), lay);
     { const uv = film.geometry.attributes.uv, p = film.geometry.attributes.position; for (let i = 0; i < uv.count; i++) uv.setXY(i, p.getX(i), -p.getZ(i)); }
@@ -2722,15 +3013,16 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
     this.seat = seat;
     if (!seat) return;
     const U = this.tableU, t = TABLES[seat.table];
-    U.uGloss.value = seat.gloss || 0; U.uWash.value = t?.wash || 0;
+    U.uGloss.value = seat.gloss || 0; U.uWash.value = t?.wash || 0; U.uBoards.value = t?.boards || 0;
     this.board.visible = !!t; this.film.visible = !t;
     const kind = t ? seat.table : `photo:${seat.grain || ''}`;
     if (seat.tint) U.uTint.value.setRGB(...seat.tint, THREE.SRGBColorSpace);
+    this.tableTone = t ? new THREE.Color(...t.tone) : seat.tint ? U.uTint.value : null;
     if (this.tableKind !== kind) {
       this.tableKind = kind;
       const m = this.tableMat, wrap = THREE.MirroredRepeatWrapping;
       if (t) {
-        m.map = t.tex ? this.picture(asset(t.tex), { cm: 120, wrap }) : this.WHITE; m.normalMap = this.FLAT; m.roughnessMap = this.WHITE;
+        m.map = t.tex ? this.picture(asset(t.tex), { cm: t.boards ? 62 : 120, wrap }) : this.WHITE; m.normalMap = this.FLAT; m.roughnessMap = this.WHITE;
         m.color.set(t.tint || t.color); m.roughness = t.roughness; m.clearcoat = this.T.full ? t.clearcoat : 0; m.clearcoatRoughness = t.clearcoatRoughness;
         U.uSheen.value = t.env ?? .7;
         if (t.pbr) {
@@ -2758,7 +3050,7 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
     this.awayOn = on;
     this.awayAnim = instant ? null : { from: this.away || 0, to: on ? 1 : 0, t: 0 };
     if (instant) this.away = on ? 1 : 0;
-    this.touch();
+    this.touch(); this.probeSoon();
   }
 
   // ---------- inputs from the app ----------
@@ -2809,7 +3101,10 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
     this.led = new THREE.Color(m.led);
     this.applyVinyl(vinyl);
     this.applyTierMaterials();
-    for (const t of [mat.map, this.matMat.map]) t.loaded?.then(() => this.probeSoon());
+    const picture = mat.map;
+    this.bodyTone = Turntable.tone(mat.color, null);
+    if (picture.loaded) this.bodyTone.multiplyScalar(.3);
+    for (const t of [picture, this.matMat.map]) t.loaded?.then((ok) => { if (ok && t === mat.map) this.bodyTone = Turntable.tone(mat.color, t.image); this.probeSoon(); });
     this.fresh = true;
   }
 
@@ -2871,7 +3166,7 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
         lbl.texture.anisotropy = this.maxAniso;
         this.labelMat.map = lbl.texture;
         this.labelMat.needsUpdate = true;
-        this.labelImg = lbl.img; this.albumColor = lbl.color;
+        this.labelImg = lbl.img; this.albumColor = lbl.color; this.labelTone = lbl.color ? new THREE.Color(lbl.color) : null;
         if (this.vinyl) this.applyVinyl(this.vinyl);
         this.onLabel?.(lbl.color);
       };
@@ -3355,7 +3650,8 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
     this.lampLight.position.copy(lens);
     this.lampLight.target.position.copy(aim);
     const warm = this.lampLevel * this.lampLevel * (3 - 2 * this.lampLevel);   // filament: slow start
-    this.lampLight.intensity = warm * (this.lampGain || 1) * 275;
+    const day = this.daylight || 0;                          // a small lamp is lost in a sunny room
+    this.lampLight.intensity = warm * (1 - .62 * day) * (this.lampGain || 1) * 275;
     this.bulbMat.emissiveIntensity = warm * 4.5;
     const show = warm > .003;
     this.beam.visible = show;
@@ -3364,8 +3660,8 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
       this.beam.position.copy(lens);
       this.beam.scale.set(rad, rad, L);
       this.beam.lookAt(aim);
-      this.beamMat.uniforms.uStrength.value = warm * .115;
-      this.dustMat.uniforms.uStrength.value = warm * .9;
+      this.beamMat.uniforms.uStrength.value = warm * .115 * (1 - .8 * day);
+      this.dustMat.uniforms.uStrength.value = warm * .9 * (1 - .6 * day);
       // specks belong to the deck, not the screen: finer on a phone's small one, a little larger up close or on a 4K screen
       const cam = this.camera, k = this.renderer.domElement.height / (48 * cam.position.distanceTo(this.camTarget || aim) * Math.tan(cam.fov * Math.PI / 360));
       this.dustMat.uniforms.uPx.value = k < 1 ? Math.max(.6, k) : Math.sqrt(k);
@@ -3383,7 +3679,7 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
       this.dust.geometry.attributes.position.needsUpdate = true;
     }
     this.strobeLevel = approach(this.strobeLevel || 0, running ? 1 : 0, 4, dt);
-    this.strobeU.uStrobe.value = this.strobeLevel * 2.6;
+    this.strobeU.uStrobe.value = this.strobeLevel * 2.1 * (1 - .72 * day);
     // the strobe's flashes follow the chosen speed; how far a row of dots moves between two of them, past
     // the last full dot, is what the eye sees of its movement
     const flash = this.rpm / 60 * 180, turn = this.platterVel / 360, U = this.strobeU;

@@ -9,13 +9,21 @@ Warm and quiet: cream paper and warm ink (or the same roles inverted for dark ro
 - Close up (zoom past 1.25x, high tier) the picture has a shallow depth of field focused on the stylus; the default view stays sharp throughout.
 - Round metal parts are turned: `turned()` takes an outline of [radius, height, rounding] and lays it out in centimetres, so every edge is rounded and brushing and knurling have one scale and run the way the tool did. No bare `CylinderGeometry` for visible hardware: its razor edges and stretched textures are what looks like CG. Flat faces are crowned (`crown()`), so highlights roll across them.
 - Surfaces: brushed metal, polished chrome, knurling with dark valleys (`knurlMaps()`), black powder coat (`powderNormal()`), rubber. Slots are holes (`holeMat`), not grey paint.
-- Three's VSM shadows also draw every receiver as a caster: `castShadow = false` alone does not take a part out of the maps.
+- Shadows open up with the distance they fall (`SoftShadows`, `softShadow()`): sharp where a thing stands, wide further out, by the size of the lamp (`KEY_SIZE`, `SUN_SIZE`, `LAMP_SIZE`). three only draws the plain depth maps; averaging them and reading them is ours. A shadow with one width all along looks cut out with scissors.
+- Reflections that run downward are followed to what lies there (`below()`): the record, the deck's top or the table, as bright as it is at that spot, sun patches and shadows included. That is what puts metal on the deck instead of in front of it. The table also lights the deck's sides from below.
+- In a bright photo most of the wall is as light as a lamp in a dark one: only what stands out in its own room shines in reflections (`shines` in `analyseRoom()`). Boosting all of it turns vinyl and lacquer white.
+- Nothing black is darker than about 1 % (`#1c1c1e`): below that a part reads as a hole.
+- A cookie's leaves are drawn at their real size in centimetres (`goboTexture()`), sharp first and blurred once per layer; blurring each leaf takes twenty seconds.
+- Shader length is start-up time: every material carries these pieces, so look a thing up once and blend what goes into it.
 - Light: one key light leads and casts the shadows; everything else only fills. The softbox and the glow from behind are painted into the picture the deck reflects, never added as lights of their own: a light without a shadow washes out contacts and turns silver into white paint. `FILL` and `FILL_BOX` hold the balance. The picture is a photo-studio HDRI (Poly Haven `brown_photostudio_02`, CC0) or the room's photo; `drawnStudio()` stands in until it loads.
 - Shade, three layers, each for what the others cannot see:
   - `SkyShade`: how much of the sky each point of the deck's top and of the record sees past the parts on it, worked out from a height map from above. All tiers, no grain, independent of the view, redrawn only when a part moves. Only light from around is held back by it.
   - `armShade()` / `armMirror()`: the arm's bearing as a handful of simple shapes in the shader, for the gaps between stacked parts and for what a metal part still mirrors past its neighbours. Compiled only into materials marked `among()`. When a part of the bearing changes size, change its shape in `armParts()` too, a hair smaller than the real one.
   - Ground-truth AO on screen (GTAOPass, high and balanced) for the small rest, tinted by the surface so corners in oak are brown and not grey.
-- The shadow on the table falls away from the room's key light.
+- Where a room's light stands is read off its photo, never guessed: `keyAt` and `sunAt` in `ROOMS` (x right, y up, z toward the camera). Look at which way the sun patches and shadows on the photo's wall lean. A window behind the deck leaves the front in shade; `fill` lifts it, `sky` keeps daylight shade a little blue (cream in neutral shade reads as olive), and up close the light moves overhead (`keyNear`), or it would mirror into the camera and turn vinyl silver.
+- `wide` is the light's size: a window wall .5, a lamp .15. A lamp also falls off across the deck and the table (`near`, `uKeyFrom`), which is what keeps a plain front from looking painted.
+- The side of the room behind the camera is a quiet, paler mix of the photo's light (`room` in `skyPicture()`), not the photo mirrored: that would put a second window there.
+- In daylight the stylus lamp, its beam and the strobe are held back (`daylight`).
 - The plinth is laid out in centimetres and its veneer folds over the edges (`veneerUV()`): one grain scale on every side.
 - Wood bodies use scanned PBR sets (colour, normal, roughness) from Poly Haven under a clear coat; the Codex photo textures are the fallback and the swatches.
 - Camera sits slightly right of the deck so the deck turns toward the panel on the left.
@@ -35,7 +43,7 @@ Warm and quiet: cream paper and warm ink (or the same roles inverted for dark ro
 - No part runs into another: where two meet there is a joint, as on the real thing. The headshell narrows into a round neck with a flange, then a rubber washer, then the arm's knurled nut.
 - Headshell is an extruded, bevelled plate with mounting slots, screws and an engraved name; the cartridge has coloured leads, a cantilever and diamond; the counterweight carries a printed scale; a cue platform rises under the tube.
 - Buttons are brushed aluminium with engraved labels; LEDs are domed lenses that spill a little light on the panel; body silkscreen (SPEED, POWER, PITCH) switches ink for light and dark bodies.
-- Clear-coated bodies carry faint swirl marks in the clear coat; shadows are soft variance shadow maps.
+- Clear-coated bodies carry faint swirl marks in the clear coat; shadows are variance maps with a mip chain.
 - Dust cover: one rounded smoked-acrylic hood with a 5 mm wall and hinges, rendered inside then outside for correct layering.
 
 ## Motion
