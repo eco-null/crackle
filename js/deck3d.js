@@ -377,7 +377,7 @@ const PLATTER = { r: 15.6, h: 1.9, y: TOP + .3 };
 const MAT_Y = PLATTER.y + PLATTER.h;                      // top of platter
 const MAT_T = .3;
 const REC = { r: 15.24, t: .19, label: 5, hole: .36 };
-const WARP = .0032;                                       // rad: half a millimetre at the edge
+const WARP = .0014;                                       // rad: a fifth of a millimetre at the edge
 const LENS = .032;                                         // how open the lens is up close: blur at infinity over the picture's height
 const AWAY_FOV = 30;                                      // the lens when stepping back into the room, degrees
 const ROOM_ZOOM = 3;                                      // how far the room view zooms in
@@ -455,7 +455,7 @@ export const LAYOUTS = {
 const FILL_BOX = .5, FILL = .72;
 const SKY = { uSky: { value: null }, uFromView: { value: new THREE.Matrix4() }, uArm: { value: new THREE.Vector3(0, 1, 0) },
   uStand: { value: 0 }, uTableSky: { value: new THREE.Color(0) }, uTableSun: { value: new THREE.Color(0) },
-  uTopSky: { value: new THREE.Color(0) }, uTopSun: { value: new THREE.Color(0) }, uTableShade: { value: null }, uVinyl: { value: new THREE.Color(0) }, uLabel: { value: new THREE.Color(0) }, uSunAt: { value: new THREE.Matrix4() }, uRoom: { value: new THREE.Color(1, 1, 1) }, uKeyFrom: { value: new THREE.Vector4(0, 300, 0, 300) } };
+  uTopSky: { value: new THREE.Color(0) }, uTopSun: { value: new THREE.Color(0) }, uTableShade: { value: null }, uLaid: { value: 1 }, uVinyl: { value: new THREE.Color(0) }, uLabel: { value: new THREE.Color(0) }, uSunAt: { value: new THREE.Matrix4() }, uRoom: { value: new THREE.Color(1, 1, 1) }, uKeyFrom: { value: new THREE.Vector4(0, 300, 0, 300) } };
 class SkyShade {
   constructor() {
     const px = 6, near = { type: THREE.HalfFloatType, magFilter: THREE.NearestFilter, minFilter: THREE.NearestFilter };
@@ -669,6 +669,18 @@ THREE.ShaderChunk.aomap_pars_fragment += `
     return smoothstep(0., 1., open);
   }
   #endif
+  #ifdef UNDER_RECORD
+  // (compiled only into the mat, the platter's top and the record's edge)
+  // The slot between the platter's rim and the record on its mat, a few millimetres high: seen from low down it opens and closes as the
+  // pressing turns, and what lies in it gets next to no light, lamps included. uLaid: whether the record lies there.
+  uniform float uLaid;
+  float slot(vec3 at) {
+    float h = at.y - ${MAT_Y.toFixed(2)}, r = distance(at.xz, vec2(${C.x}., 0.));
+    float gets = r > 15.2 && h > .1 ? mix(.16, .8, smoothstep(0., ${(REC.t * .9).toFixed(3)}, h - ${MAT_T}))          // the record's edge
+      : h > ${MAT_T - .03} ? .02 : h > .03 ? .1 : mix(.1, .9, smoothstep(0., .46, r - 15.15));                         // the mat under it, the mat's side, the platter's top
+    return mix(1., gets, uLaid * step(r, 15.75) * smoothstep(-.12, -.03, h) * (1. - smoothstep(${(MAT_T + REC.t).toFixed(2)}, ${(MAT_T + REC.t + .06).toFixed(2)}, h)));
+  }
+  #endif
   float skySeen(vec3 facing) {
     vec3 at = (uFromView * vec4(-vViewPosition, 1.)).xyz, n = mat3(uFromView) * facing;
     vec2 sky = texture2D(uSky, vec2(at.x + n.x * .3, -at.z - n.z * .3) / vec2(${PL.w}., ${PL.d}.) + .5).rg;
@@ -696,6 +708,14 @@ THREE.ShaderChunk.aomap_fragment += `
     { float foot = footing((uFromView * vec4(-vViewPosition, 1.)).xz); reflectedLight.indirectDiffuse *= foot; reflectedLight.directDiffuse *= foot; reflectedLight.directSpecular *= foot; skyOpen *= foot; }
   #endif
   float mirrorOpen = mix(1., skyOpen, .4 + .6 * material.roughness);
+  #ifdef UNDER_RECORD
+    float inSlot = slot((uFromView * vec4(-vViewPosition, 1.)).xyz);
+    skyOpen *= inSlot; mirrorOpen *= inSlot;
+    reflectedLight.indirectDiffuse *= inSlot; reflectedLight.directDiffuse *= inSlot; reflectedLight.directSpecular *= inSlot;
+    #ifdef USE_SHEEN
+      sheenSpecularDirect *= inSlot;                       // felt glows along its edge
+    #endif
+  #endif
   #ifdef AMONG_ARM
     vec3 at = (uFromView * vec4(-vViewPosition, 1.)).xyz, n = mat3(uFromView) * nonPerturbedNormal;
     if (amongArm(at)) mirrorOpen = mix(.12, 1., armMirror(fromPivot(at) + n * .04, reflect(mat3(uFromView) * -normalize(vViewPosition), n), material.roughness)) * mix(1., skyOpen, .55);
@@ -2451,13 +2471,13 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
         .replace('#include <lights_physical_fragment>', THREE.ShaderChunk.lights_physical_fragment
           .replace('vec2 anisotropyV = anisotropyVector;', 'vec2 anisotropyV = outward * groove.g * anisotropyVector.x;'));
     };
-    this.recEdgeMat = new THREE.MeshPhysicalMaterial({ color: '#0b0b0c', roughness: .3, clearcoat: .2 });
+    this.recEdgeMat = new THREE.MeshPhysicalMaterial({ color: '#0b0b0c', roughness: .5 });
     const rGroup = new THREE.Group();
     rGroup.position.set(C.x, REC_Y, C.z);
     rGroup.userData.live = true;
     deck.add(rGroup);
     this.recordGroup = rGroup;
-    // no pressing is quite flat or has its hole quite in the middle: the disc sits in its group half a
+    // no pressing is quite flat or has its hole quite in the middle: the disc sits in its group a fifth of a
     // millimetre tilted and a little off centre, so its highlights breathe once a turn
     const disc = new THREE.Group();
     disc.rotation.x = WARP; disc.position.x = .02;
@@ -2487,6 +2507,7 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
     this.buildTable();
     for (const part of [pGroup, this.armPitch, this.cueGroup, deck]) fuse(part);
     for (const m of [...this.metalMats, this.bodyMat, darkSatin, rubber]) m.defines.MEETS_DECK = '';
+    for (const m of [this.rimTopMat, metal, this.matMat, this.recEdgeMat]) m.defines.UNDER_RECORD = '';
     this.findPickables();
     this.drawOrder();
   }
@@ -3803,7 +3824,7 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
       }
       if (s.t > up + down + .35) { this.recordSwap = null; this.swapping = false; }
     }
-    this.swapHeight = L;
+    this.swapHeight = L; SKY.uLaid.value = 1 - smooth(Math.min(1, L * 12));
     this.recordGroup.position.set(C.x + L * 3.5, REC_Y + L * 8.5 + bounce, C.z - L * 5);
     this.recordGroup.rotation.x = L * .1;
     this.recordGroup.rotation.z = -L * .04;

@@ -58,7 +58,7 @@ Warm and quiet: cream paper and warm ink (or the same roles inverted for dark ro
 
 ## Motion
 - Strobe: under its orange lamp the lower row of dots stands still at the exact speed and creeps with the pitch; everywhere else the running dots blur.
-- Pressings sit half a millimetre warped and a hair off centre; the stylus rides it.
+- Pressings sit a fifth of a millimetre warped and a hair off centre; the stylus rides it. The slot this opens between record and platter has its own shade (`slot()`): no map is fine enough for it, and lit it glows.
 - Platter: torque-limited spin-up (~0.9 s) and electronic brake (~1.6 s), acceleration itself ramps so there is no jolt. 33⅓, 45 or 78 rpm, ±8% pitch.
 - Tonearm: cue up, travel on a minimum-jerk curve (0.7–3.2 s), settle 0.25 s, then a slow hydraulic descent. It never moves sideways while lowered except for groove tracking; any jump over 0.15° lifts first. While playing it sways very slightly once per turn, like a real pressing.
 - Opening shot: a 2.4 s dolly in. Focus mode moves the framing on a 0.9 s ease; opening the lyrics there never moves it. Knob, fader and lid run on critically damped springs; LEDs and the lamp fade in.
