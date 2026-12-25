@@ -93,14 +93,16 @@
   </svg>
 
   <div id="room" aria-hidden="true">
-    <canvas class="room-img"></canvas><canvas class="room-img"></canvas>
-    <canvas id="room-far"></canvas>
+    <div class="room-layer on"><canvas class="room-img"></canvas><canvas class="room-far"></canvas></div>
+    <div class="room-layer"><canvas class="room-img"></canvas><canvas class="room-far"></canvas></div>
     <div class="room-glow"></div>
-    <div class="room-veil"></div>
+    <div id="veil-back"><div class="room-veil"></div></div>
   </div>
 
   <canvas id="deck" aria-label="Turntable"></canvas>
   <div id="deck-zone" aria-hidden="true"></div>
+  <div id="veil-room" class="veil-front" aria-hidden="true"><i></i></div>
+  <div id="veil-words" class="veil-front" aria-hidden="true"><i></i></div>
 
   <header id="top">
     <div class="top-left">
@@ -113,7 +115,7 @@
       <button id="sp-login" class="glass pill" type="button"><svg aria-hidden="true"><use href="#i-spotify"/></svg><span>Log in with Spotify</span></button>
     </div>
     <div class="top-right">
-      <div id="zoom-hint" aria-hidden="true"><svg><use href="#i-wheel"/></svg><span>Scroll in for the needle, out for the room</span></div>
+      <div id="zoom-hint" aria-hidden="true"><svg><use href="#i-wheel"/></svg><span class="near">Scroll in for the needle, out for the room</span><span class="far">Scroll to zoom, double-click to step up to the deck</span></div>
       <div class="clock mono" id="clock" hidden></div>
     </div>
   </header>
@@ -256,8 +258,9 @@
       <dt><kbd>F</kbd></dt><dd>Focus mode</dd>
       <dt><kbd>Q</kbd></dt><dd>Queue</dd>
       <dt><kbd>L</kbd></dt><dd>Lyrics (in focus mode: the lyrics column)</dd>
-      <dt>Wheel <kbd>0</kbd></dt><dd>Zoom / reset</dd>
+      <dt>Wheel</dt><dd>Zoom, up close and in the room</dd>
       <dt>Wheel out <kbd>O</kbd></dt><dd>Step back: the turntable in its room</dd>
+      <dt>Double-click <kbd>0</kbd></dt><dd>Reset the zoom / up to the turntable again</dd>
       <dt><kbd>⇧←</kbd> <kbd>⇧→</kbd></dt><dd>Controls on the left / right</dd>
       <dt><kbd>M</kbd> <kbd>⇧M</kbd></dt><dd>Next / previous body</dd>
       <dt><kbd>V</kbd></dt><dd>Next pressing</dd>

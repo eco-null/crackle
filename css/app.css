@@ -19,6 +19,7 @@
   --glass-line: rgba(255, 255, 255, .62); --glass-sheen: rgba(255, 255, 255, .55);
   --glass-shadow: 0 10px 30px -12px rgba(70, 50, 30, .22);
   --primary: #2a2520; --on-primary: #f7f2ea;
+  --fog: 239 233 223;
   --veil: linear-gradient(90deg, rgba(239, 233, 223, .82) 0%, rgba(239, 233, 223, .5) 34%, rgba(239, 233, 223, .1) 68%, rgba(239, 233, 223, 0) 100%);
   color-scheme: light;
 }
@@ -31,6 +32,7 @@
   --glass-line: rgba(255, 255, 255, .14); --glass-sheen: rgba(255, 255, 255, .14);
   --glass-shadow: 0 10px 30px -12px rgba(0, 0, 0, .5);
   --primary: #f4eee5; --on-primary: #221d18;
+  --fog: 20 16 12;
   --veil: linear-gradient(90deg, rgba(20, 16, 12, .72) 0%, rgba(20, 16, 12, .4) 36%, rgba(20, 16, 12, .08) 70%, rgba(20, 16, 12, 0) 100%);
   color-scheme: dark;
 }
@@ -61,16 +63,12 @@ svg { stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-lin
 
 /* ---------- room ---------- */
 #room { position: fixed; inset: 0; z-index: 0; overflow: hidden; pointer-events: none; }
-.room-img {
-  position: absolute; left: -4%; top: -4%; width: 108%; height: 108%; object-fit: cover;
-  filter: blur(var(--blur)) saturate(1.04); opacity: 0;
-  transition: opacity 1.4s var(--ease), filter .6s var(--ease);
-}
-.room-img.on { opacity: 1; }
-#room.plain .room-img { opacity: 0; }
-/* the room as photographed, behind the deck standing in it (see drawFar) */
-#room-far { position: absolute; inset: -12px; width: calc(100% + 24px); height: calc(100% + 24px); opacity: 0; transition: opacity 1s var(--ease); }
-body.away #room:not(.plain) #room-far { opacity: 1; transition: opacity 1.1s var(--ease) .25s; }
+/* the photo twice over, soft and sharp; app.js places both and decides which shows (see placePhotos). A new room comes up over the old one */
+.room-layer { position: absolute; inset: 0; z-index: 0; opacity: 0; transition: opacity .01s 1.4s; }
+.room-layer.on { z-index: 1; opacity: 1; transition: opacity 1.4s var(--ease); }
+#room.plain .room-layer { opacity: 0; transition: opacity 1s var(--ease); }
+.room-layer canvas { position: absolute; left: 0; top: 0; transform-origin: 0 0; will-change: transform; }
+.room-img { filter: blur(calc(var(--blur) * var(--grown, 1))) saturate(1.04); }
 #room.plain { background: radial-gradient(110% 90% at 68% 42%, #f8f4ed 0%, #ece4d7 55%, #ddd2c1 100%); }
 .room-glow {
   position: absolute; inset: 0; opacity: 0;
@@ -81,10 +79,23 @@ body.glow .room-glow { opacity: .55; }
 /* baked backdrop: blur and glow are already in the picture (see bakeRoom) */
 #room.baked .room-img { filter: none; }
 #room.baked:not(.plain) .room-glow { display: none; }
+.room-glow, #veil-back { z-index: 2; }
+#veil-back { position: absolute; inset: 0; will-change: opacity; }
 .room-veil { position: absolute; inset: 0; background: var(--veil); transition: opacity .8s var(--ease); }
 body.focus .room-veil { opacity: .35; }
 body.side-right .room-veil { transform: scaleX(-1); }
-body.away.focus .room-veil { opacity: 0; }
+/* in front of the deck: in the room the veil under the words takes the table along with the wall and ends before the deck begins; in focus mode it
+   comes with the lyrics */
+.veil-front { position: fixed; inset: 0; z-index: 2; pointer-events: none; transition: opacity .8s var(--ease); }
+.veil-front i {
+  position: absolute; inset: 0;
+  background: radial-gradient(38% var(--tall, 80%) at 0% var(--mid, 43%), rgb(var(--fog) / .82) 0%, rgb(var(--fog) / .76) 25%, rgb(var(--fog) / .54) 50%, rgb(var(--fog) / .24) 74%, rgb(var(--fog) / .07) 90%, rgb(var(--fog) / 0) 100%);
+}
+#veil-words { --tall: 96%; --mid: 50%; }
+#veil-room i { opacity: 0; will-change: opacity; }
+body.focus #veil-room, #veil-words { opacity: 0; }
+body.focus.focus-lyrics #veil-words { opacity: 1; }
+body.side-right .veil-front { transform: scaleX(-1); }
 
 /* ---------- deck ---------- */
 #deck {
@@ -111,6 +122,7 @@ body.focus #deck-zone { --by: 4vw; --off: 4vw; top: 4vh; bottom: 10vh; }
 #zoom-hint { display: flex; align-items: center; gap: .45rem; font-size: .74rem; letter-spacing: .01em; color: var(--ink-2); opacity: 0; transition: opacity .6s var(--ease); }
 #zoom-hint svg { width: 1.05rem; height: 1.05rem; stroke-width: 1.4; }
 #zoom-hint { opacity: .5; }
+body.away #zoom-hint .near, body:not(.away) #zoom-hint .far { display: none; }
 body.idle #zoom-hint, body.customizing #zoom-hint, body.searching #zoom-hint { opacity: 0; }
 @media (hover: none), (pointer: coarse) { #zoom-hint { display: none; } }
 
@@ -406,8 +418,6 @@ body.focus.focus-lyrics #lyrics { height: 64vh; margin-top: 0; }
 body.focus.focus-lyrics #lyrics .ln { font-size: 1.5rem; font-weight: 600; letter-spacing: -.018em; line-height: 1.3; }
 body.focus.focus-lyrics #lyrics .note { font-size: .8rem; padding-top: 21vh; }
 dialog.sheet.side { scrollbar-width: thin; scrollbar-color: var(--hair) transparent; }
-body.focus.focus-lyrics #deck-zone { --by: 34vw; --off: 2vw; }
-body.focus.focus-lyrics .room-veil { opacity: 1; }
 #zoom-level {
   position: fixed; left: 50%; bottom: 4.2vh; z-index: 6; padding: .32rem .75rem; border-radius: 999px; font-size: .76rem; color: var(--ink-2);
   border: 1px solid var(--hair); background: var(--glass); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px);
@@ -437,11 +447,13 @@ body.customizing #b-flyrics { opacity: 0; pointer-events: none; }
 body.focus #top #search, body.focus #top #sp-login, body.customizing #top #search, body.customizing #top #sp-login { opacity: 0; pointer-events: none; }
 body.searching #top { z-index: 9; }
 #panel { width: min(23rem, 27vw); gap: 0; }
-#cover { width: 10.5rem; border-radius: 14px; margin-bottom: 1.5rem; }
+/* the cover, the time and the buttons share one width: that of the three buttons */
+#cover { width: 11rem; border-radius: 14px; margin-bottom: 1.5rem; }
 #t-title { margin-top: .45rem; font-size: clamp(1.8rem, 2.2vw, 3rem); line-height: 1.08; }
 #t-artist { margin-top: .45rem; font-size: 1.05rem; }
 #t-album { margin-top: .2rem; }
-#progress { margin-top: 1.6rem; }
+#progress { width: 11rem; margin-top: 1.6rem; }
+body.yt-panel #progress { width: 100%; max-width: 26rem; }
 #transport { margin-top: 1.25rem; }
 #lyrics { margin-top: 2.2rem; height: 8.6rem; }
 @media (max-width: 900px), (max-aspect-ratio: 1/1) {
@@ -460,12 +472,13 @@ body.searching #top { z-index: 9; }
 @media (min-width: 901px) and (min-aspect-ratio: 1/1) {
   #panel { transition: opacity .6s var(--ease), transform .8s var(--ease), width .9s var(--ease); }
   #cover { transition: opacity .6s var(--ease), transform .8s var(--ease), width .9s var(--ease); }
+  #progress { transition: width .9s var(--ease); }
   #t-title { transition: font-size .9s var(--ease); }
   #lyrics { transition: height .9s var(--ease), margin .9s var(--ease); }
   #search { transition: opacity .5s var(--ease), border-color .15s var(--ease), height .9s var(--ease), margin .9s var(--ease); }
   #sp-login { transition: opacity .5s var(--ease), background-color .15s var(--ease), height .9s var(--ease), margin .9s var(--ease); }
   body.idle:not(.focus):not(.customizing):not(.yt-panel) #panel { width: 14rem; }
-  body.idle:not(.focus):not(.customizing):not(.yt-panel) #cover { width: 100%; }
+  body.idle:not(.focus):not(.customizing):not(.yt-panel) :is(#cover, #progress) { width: 100%; }
   body.idle:not(.focus):not(.customizing):not(.yt-panel) #t-title { font-size: clamp(1.4rem, 1.6vw, 2.3rem); }
   body.idle:not(.focus):not(.customizing):not(.yt-panel) #search:not(:focus-within) { height: 0; margin-top: 0; overflow: hidden; }
   body.idle:not(.focus):not(.customizing):not(.yt-panel) #sp-login { height: 0; margin-top: 0; overflow: hidden; }
@@ -475,14 +488,16 @@ body.searching #top { z-index: 9; }
 
 /* ---------- the panel and its dock on the right ---------- */
 #top { transition: opacity .3s var(--ease); }
-body.switching :is(#panel, #dock, #top, #b-flyrics) { opacity: 0; transition: opacity .18s var(--ease); }
+body.switching :is(#panel, #dock, #top, #b-flyrics, .veil-front, .room-veil) { opacity: 0; transition: opacity .18s var(--ease); }
 @media (min-width: 901px) and (min-aspect-ratio: 1/1) {
   body.side-right #panel, body.side-right #dock, body.side-right #b-flyrics { left: auto; right: 5.5vw; }
   body.side-right #top { flex-direction: row-reverse; }
   body.side-right dialog.sheet.side { left: auto; right: 4.5vw; }
   body.side-right #yt-card:not(.in-panel):not(.ghost) { right: auto; left: 2.4vw; }
   body.side-right.focus #panel, body.side-right.customizing #panel { transform: translate(2rem, -50%); }
-  body.side-right.focus.focus-lyrics #panel { transform: translateY(-50%); }
+  /* the deck stays where it is, so the words keep to the strip beside it */
+  body.focus.focus-lyrics #panel { left: 3.6vw; width: 21vw; }
+  body.side-right.focus.focus-lyrics #panel { left: auto; right: 3vw; width: 18.5vw; transform: translateY(-50%); }
 }
 
 /* ---------- narrow and portrait ---------- */
@@ -496,6 +511,7 @@ body.switching :is(#panel, #dock, #top, #b-flyrics) { opacity: 0; transition: op
   #panel { left: 6vw; right: 6vw; width: auto; top: auto; bottom: 11vh; transform: none; }
   body.focus #panel { transform: translateY(2rem); }
   #cover { display: none; }
+  #progress { width: 100%; }
   #lyrics { height: 4.2rem; margin-top: .8rem; }
   #search { margin-top: 1rem; }
   #transport { margin-top: .9rem; }
@@ -511,9 +527,13 @@ body.switching :is(#panel, #dock, #top, #b-flyrics) { opacity: 0; transition: op
   body.customizing #deck-zone { top: 4vh; height: 40vh; --by: 3vw; --off: 3vw; }
   body.customizing #panel { transform: translateY(2rem); }
   body.focus.focus-lyrics #panel { transform: none; top: auto; bottom: 10vh; }
+  /* the words under the deck, and over it in the room, where it stands at the bottom */
+  #veil-room { display: none; }
+  #veil-words i { background: linear-gradient(0deg, rgb(var(--fog) / .86) 0%, rgb(var(--fog) / .7) 26%, rgb(var(--fog) / .3) 37%, rgb(var(--fog) / 0) 46%); }
+  body.away.focus.focus-lyrics #panel { top: 14vh; bottom: auto; }
+  body.away #veil-words { transform: scaleY(-1); }
   body.focus.focus-lyrics #lyrics { height: 30vh; }
   body.focus.focus-lyrics #lyrics .ln { font-size: 1.15rem; }
-  body.focus.focus-lyrics #deck-zone { top: 6vh; height: 46vh; --by: 3vw; --off: 3vw; }
 }
 
 @media (prefers-reduced-motion: reduce) {

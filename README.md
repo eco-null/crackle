@@ -45,11 +45,11 @@ Settings open beside the deck, not over it, so you see every change as you make 
 
 **In the room**
 
-Scroll out, or press O, and the camera steps back until the turntable stands in its room: on the bar's counter, on the window sill beside the cup, on the desk in the library. Where a photo has a table, the deck stands on that one, at the photo's own eye level, with its shadow and its reflection in the polish; where it has none, a table that suits the room is put there. Scroll in to come back.
+Scroll out, or press O, and the camera steps back until the turntable stands in its room: on the bar's counter, on the window sill beside the cup, on the desk in the library. Where a photo has a table, the deck stands on that one, at the photo's own eye level, with its shadow and its reflection in the polish; where it has none, a table that suits the room is put there. Scroll in to look closer, the room stays round it; press O or double-click to step up to the deck again.
 
 **Focus mode**
 
-Only the record. Scroll to move in close to the needle. One button brings the lyrics back on the left, and nothing else.
+Only the record. Scroll to move in close to the needle. One button brings the lyrics back on the left, and nothing else; the deck stays where it is.
 
 <img src="docs/focus.webp" alt="Focus mode, zoomed in on a spinning record and the tonearm" width="100%">
 
@@ -97,7 +97,7 @@ YouTube videos play in a small card you can drag anywhere. Two optional settings
 | --- | --- | --- | --- |
 | Space | Play / pause | F | Focus mode |
 | ← → | Previous / next | L | Lyrics |
-| / | Search | Wheel, 0 | Zoom in focus mode, reset |
+| / | Search | Wheel, 0 | Zoom, back to the full deck |
 | Wheel out, O | Step back into the room | Shift+← → | Controls on the left / right |
 | M, Shift+M | Next / previous body | C | Dust cover |
 | V | Next pressing | 3 4 7 | 33⅓ / 45 / 78 rpm |

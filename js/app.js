@@ -202,7 +202,7 @@ function grainTile() {
   return grain;
 }
 function bakeRoom(cv, img) {
-  // .room-img is inset by -4 %; background-size: cover gives CSS px per photo px
+  // behind the near view the photo covers the window with 4 % to spare all round
   const W = innerWidth * 1.08, H = innerHeight * 1.08, nw = img.naturalWidth, nh = img.naturalHeight;
   if (!W || !H || !nw || !nh) return false;   // a hidden window has no size yet
   const cover = Math.max(W / nw, H / nh), blur = prefs.blur;
@@ -234,48 +234,92 @@ function bakeRoom(cv, img) {
   if (blur >= 2) { g.fillStyle = g.createPattern(grainTile(), 'repeat'); g.fillRect(0, 0, cw, ch); }
   return true;
 }
-// Draws the backdrop into one of two layers: crossfaded for a new room or cover, straight into the one on
-// screen while dragging the blur.
+// The backdrop has two layers, each with the photo twice: out of focus for the near view (.room-img) and as photographed for the
+// room view (.room-far). A new room or cover is drawn into the layer in the back and crossfaded; the blur slider draws into the one on
+// screen. Which of a layer's two pictures shows, and where they lie, follows the camera (see placePhotos).
+const layers = [...document.querySelectorAll('.room-layer')].map((el) => ({ el, soft: el.querySelector('.room-img'), sharp: el.querySelector('.room-far'), photo: null, flip: false }));
+let front = layers[0];
 function showRoom(photo, fade) {
-  const layers = $('#room').querySelectorAll('.room-img');
-  const [shown, hidden] = layers[0].classList.contains('on') ? [layers[0], layers[1]] : [layers[1], layers[0]];
-  const target = fade ? hidden : shown;
-  if (!canBake) { target.width = photo.naturalWidth; target.height = photo.naturalHeight; target.getContext('2d').drawImage(photo, 0, 0); }   // blurred in css
-  else if (!bakeRoom(target, photo)) return;
-  if (fade) { hidden.classList.add('on'); shown.classList.remove('on'); }
+  const L = fade ? layers.find((l) => l !== front) : front;
+  if (!canBake) { L.soft.width = photo.naturalWidth; L.soft.height = photo.naturalHeight; turned(L.soft.getContext('2d'), L.soft.width).drawImage(photo, 0, 0); }   // blurred in css
+  else if (!bakeRoom(L.soft, photo)) return;
+  if (L.photo !== photo || L.flip !== flipped()) drawSharp(L, photo);
+  L.room = currentRoom(); L.rects = photoRects(L);
+  if (fade) {
+    // it comes up over the other one, which stays until then: two half-clear pictures would let the page through
+    L.el.style.cssText = 'transition: none; opacity: 0'; void L.el.offsetWidth; L.el.style.cssText = '';
+    front = L;
+    for (const l of layers) l.el.classList.toggle('on', l === L);
+  }
+  placePhotos(tt.view, true);
+}
+const turned = (g, w) => { if (flipped()) { g.translate(w, 0); g.scale(-1, 1); } return g; };
+// the photo a breath out of focus, with a little of it stretched past its edges: the slow drift must not bare them
+const BLEED = 24;
+function drawSharp(L, photo) {
+  const cv = L.sharp, w = photo.naturalWidth, h = photo.naturalHeight, g = cv.getContext('2d');
+  L.photo = photo; L.flip = flipped();
+  cv.width = w + 2 * BLEED; cv.height = h + 2 * BLEED;
+  turned(g, cv.width).drawImage(photo, 0, 0, cv.width, cv.height);
+  g.filter = 'blur(1.1px)';
+  g.drawImage(photo, BLEED, BLEED, w, h);
 }
 let bakeFade = false;
 function rebake(fade, delay = 60) {
-  if (!canBake || !roomPhoto) return;
+  if (!roomPhoto || (!canBake && !fade)) return;
   bakeFade ||= fade;                    // a resize right after a room change must not swallow its crossfade
   clearTimeout(bakeTimer);
   bakeTimer = setTimeout(() => { const f = bakeFade; bakeFade = false; if (roomPhoto) showRoom(roomPhoto, f); }, delay);
 }
-addEventListener('resize', () => { rebake(false, 400); drawFar(); });
+addEventListener('resize', () => { rebake(false, 400); placeSeat(); placePhotos(tt.view, true); });
 
 // ---------- the deck in its room ----------
-// Stepped back, the photo is shown as it is, a breath out of focus, and the deck stands at its seat in it (see ROOMS). The same
-// placing of the photo on the page gives both, so the two agree at every window size.
-function drawFar() {
-  const room = currentRoom(), s = room.seat, photo = roomPhoto, W = innerWidth, H = innerHeight, flip = flipped();
-  const nw = photo?.naturalWidth || 1920, nh = photo?.naturalHeight || 1080;
-  if (!W || !H || (room.img && !photo)) return;
-  const c = Math.max(W / nw, H / nh), pw = nw * c, ph = nh * c, fx = flip ? 1 - s.at[0] : s.at[0];
-  // a window narrower than the photo is laid over the part where the deck stands
-  const x0 = Math.min(0, Math.max(W - pw, (narrowLayout.matches ? W / 2 : fx * W) - fx * pw)), y0 = H - ph;
-  tt.setSeat({ ...s, x: x0 + fx * pw, y: y0 + s.at[1] * ph, horizon: y0 + s.horizon * ph, edge: s.edge && y0 + s.edge * ph,
-    width: Math.min(s.size * pw, W * .84), yaw: flip ? -s.yaw : s.yaw, tint: photo && tableTint(photo, s.at) });
-  if (!photo || !prefs.away) return;
-  const cv = $('#room-far'), pad = 12, k = Math.min(1, 1920 / W, Math.max(1, nw / pw));
-  cv.width = Math.round((W + 2 * pad) * k); cv.height = Math.round((H + 2 * pad) * k);
-  const g = cv.getContext('2d');
-  g.setTransform(k, 0, 0, k, pad * k, pad * k);
-  if (flip) { g.translate(W, 0); g.scale(-1, 1); }
-  const x = flip ? W - x0 - pw : x0;
-  g.drawImage(photo, x - 40, y0 - 40, pw + 80, ph + 80);        // a bleed for the blur and the slow drift
-  g.filter = `blur(${(1.1 * k * W / 1920).toFixed(2)}px)`;
-  g.drawImage(photo, x, y0, pw, ph);
+// Stepped back, the photo is shown as it is and the deck stands at its seat in it (see ROOMS). The same placing of the photo on the page
+// gives both, so the two agree at every window size.
+function photoRects({ room, photo, flip }) {
+  const W = innerWidth, H = innerHeight, nw = photo?.naturalWidth || 1920, nh = photo?.naturalHeight || 1080, at = room.seat.at[0];
+  const cover = Math.max(W / nw, H / nh), w = nw * cover, h = nh * cover, fx = flip ? 1 - at : at, nc = Math.max(W * 1.08 / nw, H * 1.08 / nh);
+  return {
+    near: { x: (W - nw * nc) / 2, y: (H - nh * nc) / 2, w: nw * nc, h: nh * nc },
+    // a window narrower than the photo is laid over the part where the deck stands
+    far: { x: Math.min(0, Math.max(W - w, (narrowLayout.matches ? W / 2 : fx * W) - fx * w)), y: H - h, w, h },
+  };
 }
+function placeSeat(glide = false) {
+  const room = currentRoom(), s = room.seat, photo = roomPhoto, flip = flipped();
+  if (!innerWidth || !innerHeight || (room.img && !photo)) return;
+  const { near, far } = photoRects({ room, photo, flip }), y = (v) => far.y + v * far.h;
+  for (const l of layers) if (l.photo) l.rects = photoRects(l);
+  tt.setSeat({ ...s, x: far.x + (flip ? 1 - s.at[0] : s.at[0]) * far.w, y: y(s.at[1]), horizon: y(s.horizon), edge: s.edge && y(s.edge), near: photo && near, photo: photo && far,
+    width: Math.min(s.size * far.w, innerWidth * .84), yaw: flip ? -s.yaw : s.yaw, tint: photo && tableTint(photo, s.at) }, glide);
+}
+// Puts the photo where the camera sees it: between its two places, and with the lens when that zooms. Both pictures of a layer lie on each
+// other to the pixel, so the sharp one coming up over the soft one is a change of focus and nothing else. It comes late, once the camera
+// has all but levelled: looking down on the deck, a sharp wall behind it would stand on its head.
+let placed = '';
+function placePhotos(v = tt.view, again = false) {
+  const now = `${v.k} ${v.z} ${v.x} ${v.y}`;
+  if (now === placed && !again) return;
+  placed = now;
+  const k = v.k, ease = (a, b) => { const t = Math.max(0, Math.min(1, (k - a) / (b - a))); return t * t * (3 - 2 * t); }, sharp = ease(.42, .96);
+  for (const L of layers) {
+    if (!L.photo || !L.rects) continue;
+    const { near, far } = L.rects, mix = (n) => near[n] + (far[n] - near[n]) * k, w = mix('w') * v.z, h = mix('h') * v.z, x = v.x + mix('x') * v.z, y = v.y + mix('y') * v.z;
+    const lay = (cv, bleed) => {
+      const sx = w / (cv.width - 2 * bleed), sy = h / (cv.height - 2 * bleed);
+      cv.style.transform = `translate(${x - bleed * sx}px, ${y - bleed * sy}px) scale(${sx}, ${sy})`;
+    };
+    lay(L.soft, 0); lay(L.sharp, BLEED);
+    if (!canBake) L.soft.style.setProperty('--grown', L.soft.width / near.w);
+    L.sharp.style.opacity = sharp; L.sharp.style.visibility = sharp ? '' : 'hidden';
+    L.soft.style.visibility = sharp < 1 ? '' : 'hidden';
+  }
+  // the words' veil: behind the deck up close, in front of deck and table in the room
+  const veil = ease(.35, .95);
+  // (never quite 0 or 1: the browser would drop the layer, and painting its gradient anew takes a tenth of a second on the way)
+  $('#veil-back').style.opacity = Math.max(.004, 1 - veil); $('#veil-room i').style.opacity = Math.max(.004, Math.min(.996, veil));
+}
+tt.onView = (v) => placePhotos(v);
 // the table's own colour in the photo, where the deck will stand
 const tints = new Map();
 function tableTint(photo, [x, y]) {
@@ -288,13 +332,13 @@ function tableTint(photo, [x, y]) {
   tints.set(photo.src, t);
   return t;
 }
-tt.onSway = (x, y) => { $('#room-far').style.transform = `translate(${x}px, ${y}px)`; };
 function setAway(on, instant = false) {
   prefs.away = on; save();
   body.classList.toggle('away', on);
   setToggle('#b-away', on);
-  if (on) { drawFar(); tt.setZoom(1); idleZoom = null; }
+  if (on) { tt.setZoom(1); idleZoom = null; }
   tt.setAway(on, instant);
+  if (instant) placePhotos();
 }
 
 function applyRoom() {
@@ -312,11 +356,12 @@ function applyRoom() {
     img.onload = () => {
       if (currentRoom() !== room) return;   // another room was picked meanwhile
       roomPhoto = img;
-      drawFar();
-      if (canBake) rebake(true, 0); else showRoom(img, true);
+      clearTimeout(bakeTimer); bakeFade = false;
+      showRoom(img, true);
+      placeSeat(true);
     };
     img.src = asset(room.img);
-  } else { roomPhoto = null; clearTimeout(bakeTimer); drawFar(); }
+  } else { roomPhoto = null; clearTimeout(bakeTimer); placeSeat(true); }
   document.querySelectorAll('.room-card').forEach((c) => c.setAttribute('aria-checked', String(c.dataset.id === room.id)));
 }
 
@@ -1158,35 +1203,40 @@ $('#b-prev').addEventListener('click', prev);
 $('#b-focus').addEventListener('click', () => setFocus(!prefs.focus));
 $('#b-flyrics').addEventListener('click', () => setFocusLyrics(!prefs.focusLyrics));
 
-// focus mode: the wheel (or a pinch) moves the camera closer to the record; double-click resets
+// The wheel (or a pinch) zooms: up close it moves the camera to the record, in the room it is the lens. Double-click resets.
 let zoomTip;
 function showZoom() {
   const el = $('#zoom-level');
-  el.textContent = `${tt.zoomTarget.toFixed(1)}×`;
+  el.textContent = `${(prefs.away ? tt.roomZoomTarget : tt.zoomTarget).toFixed(1)}×`;
   el.classList.add('show');
   clearTimeout(zoomTip);
   zoomTip = setTimeout(() => el.classList.remove('show'), 900);
 }
-// Rolling out past the full deck steps back into the room, rolling in steps up to it again. That takes a little more of a pull than a
-// zoom, and the rest of the same gesture is let go, so a trackpad's run-out does not carry on into the next view.
+// Rolling out past the full deck steps back into the room. That takes a little more of a pull than a zoom, and the rest of the same
+// gesture is let go, so a trackpad's run-out does not carry on into the next view.
 let pull = 0, pullAt = 0, pullHold = 0;
 $('#deck').addEventListener('wheel', (e) => {
   e.preventDefault();
-  const now = performance.now(), step = (e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY) * (e.ctrlKey ? 6 : 1);
+  const now = performance.now(), step = (e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY) * (e.ctrlKey ? 6 : 1), by = Math.exp(-step * .0016);
   if (now < pullHold) { pullHold = Math.max(pullHold, now + 140); return; }
+  if (prefs.away) { tt.setRoomZoom(tt.roomZoomTarget * by); showZoom(); return; }
   if (now - pullAt > 400) pull = 0;
   pullAt = now;
-  const z = tt.zoomTarget * Math.exp(-step * .0016), over = prefs.away ? step < 0 : step > 0 && z < 1;
-  if (prefs.away || over) {
-    pull = over ? pull + Math.abs(step) : 0;
-    if (!prefs.away && tt.zoomTarget > 1) { tt.setZoom(1); showZoom(); }
-    if (pull > 90) { pull = 0; pullHold = now + 700; setAway(!prefs.away); }
+  const z = tt.zoomTarget * by;
+  if (step > 0 && z < 1) {
+    pull += step;
+    if (tt.zoomTarget > 1) { tt.setZoom(1); showZoom(); }
+    if (pull > 90) { pull = 0; pullHold = now + 700; setAway(true); }
     return;
   }
   pull = 0;
   tt.setZoom(z); showZoom();
 }, { passive: false });
-$('#deck').addEventListener('dblclick', () => { if (prefs.away) setAway(false); else if (tt.zoomTarget !== 1) { tt.setZoom(1); showZoom(); } });
+$('#deck').addEventListener('dblclick', () => {
+  if (prefs.away && tt.roomZoomTarget > 1.01) { tt.setRoomZoom(1); showZoom(); }
+  else if (prefs.away) setAway(false);
+  else if (tt.zoomTarget !== 1) { tt.setZoom(1); showZoom(); }
+});
 $('#b-away').addEventListener('click', () => setAway(!prefs.away));
 $('#b-side').addEventListener('click', () => setSide(!prefs.right));
 
