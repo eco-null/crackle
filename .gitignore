@@ -6,3 +6,6 @@ assets/raw4/
 node_modules/
 .DS_Store
 Thumbs.db
+
+tools/hearth/.cache/
+__pycache__/

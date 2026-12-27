@@ -1,0 +1,362 @@
+"""The room itself: floor, plaster walls, timber ceiling, windows, door, and the stone chimney with its hearth and firebox."""
+import math, random
+import bpy, bmesh
+import numpy as np
+from mathutils import Vector, Matrix, noise
+from common import *
+
+X0, X1, Y0, Y1, H = -5.0, 2.0, -2.4, 4.2, 2.9          # the room
+FX, BREAST, BW = -2.4, 3.70, 2.10                      # chimney: middle, front face, width
+OPEN_W, OPEN_H, HEARTH = .95, .70, .36                 # the firebox's opening, and how high its floor lies
+WIN = dict(x=(-.62, .82), z=(.62, 2.36))               # the window in the fireplace wall
+WIN_W = dict(y=(.45, 2.55), z=(.80, 2.36))             # and the one in the left wall
+DOOR = dict(y=(-1.75, -.85), h=2.08)                   # in the right wall
+REVEAL = .30                                           # how deep the windows sit
+
+# ---------- geometry ----------
+def add(name, bm, mat=None, smooth=True, angle=40):
+    me = bpy.data.meshes.new(name); bm.to_mesh(me); bm.free()
+    o = bpy.data.objects.new(name, me); bpy.context.scene.collection.objects.link(o)
+    if not me.uv_layers: me.uv_layers.new(name='UVMap')
+    if mat: me.materials.append(mat)
+    for p in me.polygons: p.use_smooth = smooth
+    if smooth: me.set_sharp_from_angle(angle=math.radians(angle))
+    return o
+
+
+def apply(o):
+    dg = bpy.context.evaluated_depsgraph_get(); me = bpy.data.meshes.new_from_object(o.evaluated_get(dg))
+    o.modifiers.clear(); old = o.data; o.data = me; bpy.data.meshes.remove(old)
+    return o
+
+
+def block(name, size, at, mat, bevel=.004, uv=1., turn=None, seg=2, rough=0., seed=0, offset=None, sub=0, skip=()):
+    """A box with rounded edges, its middle at `at`. rough: hewn by hand, that deep (metres); skip: sides nobody sees (-x +x -y +y -z +z)."""
+    bm = bmesh.new(); bmesh.ops.create_cube(bm, size=1)
+    for v in bm.verts: v.co = Vector([v.co[i] * size[i] for i in range(3)])
+    if bevel: bmesh.ops.bevel(bm, geom=bm.edges[:], offset=bevel, segments=seg, affect='EDGES', profile=.6)
+    if skip:
+        bm.normal_update(); dirs = {'-x': (-1, 0, 0), '+x': (1, 0, 0), '-y': (0, -1, 0), '+y': (0, 1, 0), '-z': (0, 0, -1), '+z': (0, 0, 1)}
+        bmesh.ops.delete(bm, geom=[f for f in bm.faces if any(f.normal.dot(Vector(dirs[s])) > .9 for s in skip)], context='FACES')
+    if sub or rough:
+        long = max(range(3), key=lambda i: size[i]); step = sub or .06
+        n = max(1, int(size[long] / step))
+        for k in range(1, n):
+            p = Vector((0, 0, 0)); p[long] = (k / n - .5) * size[long]; d = Vector((0, 0, 0)); d[long] = 1
+            bmesh.ops.bisect_plane(bm, geom=bm.verts[:] + bm.edges[:] + bm.faces[:], plane_co=p, plane_no=d)
+        for a in range(3):
+            if a == long or not rough: continue
+            m = max(1, int(size[a] / .05))
+            for k in range(1, m):
+                p = Vector((0, 0, 0)); p[a] = (k / m - .5) * size[a]; d = Vector((0, 0, 0)); d[a] = 1
+                bmesh.ops.bisect_plane(bm, geom=bm.verts[:] + bm.edges[:] + bm.faces[:], plane_co=p, plane_no=d)
+    if rough:
+        bm.normal_update(); long = max(range(3), key=lambda i: size[i])
+        for v in bm.verts:
+            q = v.co.copy(); q[long] *= .35; q = q * 9 + Vector((seed * 7.1, 0, seed * 3.3))
+            v.co += v.normal * rough * (noise.fractal(q, 1., 2., 3) - .25)
+    o = add(name, bm, mat); o.data.transform(Matrix.Translation(Vector(at)))
+    rnd = random.Random(seed * 77 + int(at[0] * 100) + int(at[1] * 10)); box_uv(o, uv, offset or (rnd.random(), rnd.random()), turn)
+    return weighted(o)
+
+
+def weighted(o):
+    m = o.modifiers.new('wn', 'WEIGHTED_NORMAL'); m.keep_sharp = True; m.weight = 80
+    return apply(o)
+
+
+def sheet(name, origin, u, v, us, vs, holes, mat, uv=2., flip=False, cell=.45):
+    """A flat wall as one connected grid with rectangular holes. origin + u*a + v*b; us, vs: its extent; holes: (u0, u1, v0, v1)."""
+    def cuts(lo, hi, extra):
+        c = sorted({lo, hi, *[e for e in extra if lo < e < hi]}); out = []
+        for a, b in zip(c, c[1:]):
+            n = max(1, round((b - a) / cell)); out += [a + (b - a) * i / n for i in range(n)]
+        return out + [c[-1]]
+    A = cuts(*us, [h[i] for h in holes for i in (0, 1)]); B = cuts(*vs, [h[i] for h in holes for i in (2, 3)])
+    origin, u, v = Vector(origin), Vector(u), Vector(v)
+    bm = bmesh.new(); V = [[bm.verts.new(origin + u * a + v * b) for b in B] for a in A]; uvl = bm.loops.layers.uv.new('UVMap')
+    for i in range(len(A) - 1):
+        for j in range(len(B) - 1):
+            a, b = (A[i] + A[i + 1]) / 2, (B[j] + B[j + 1]) / 2
+            if any(h[0] < a < h[1] and h[2] < b < h[3] for h in holes): continue
+            q = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)]
+            if flip: q.reverse()
+            f = bm.faces.new([V[x][y] for x, y in q])
+            for l, (x, y) in zip(f.loops, q): l[uvl].uv = (A[x] / uv, B[y] / uv)
+    bmesh.ops.delete(bm, geom=[x for x in bm.verts if not x.link_faces], context='VERTS')
+    return add(name, bm, mat, smooth=False)
+
+
+class Relief:
+    """A displacement picture read as heights at (u, v) in tiles."""
+    def __init__(self, name):
+        from PIL import Image
+        d = np.asarray(Image.open(tex(name, 'disp', '1k')).convert('L'), dtype=np.float32) / 255
+        lo, hi = np.percentile(d, [2, 98]); self.d = np.clip((d - lo) / (hi - lo), 0, 1); self.n = d.shape[0]
+    def __call__(self, u, v):
+        n = self.n; x, y = (u % 1) * n, ((1 - v) % 1) * n; i, j = int(x), int(y); a, b = x - i, y - j
+        g = lambda p, q: float(self.d[q % n, p % n])
+        return (g(i, j) * (1 - a) + g(i + 1, j) * a) * (1 - b) + (g(i, j + 1) * (1 - a) + g(i + 1, j + 1) * a) * b
+
+
+# ---------- materials ----------
+def materials():
+    M = {}
+    M['plaster'] = ph_pbr('painted_plaster_wall', as_='plaster', tint=(.95, .83, .66), bump=.9)
+    M['floor'] = ph_pbr('old_wooden_floor_02', as_='floor', tint=(1.05, .86, .72), bump=.8)
+    M['stone'] = ph_pbr('rustic_stone_wall', as_='stone', tint=(1., .95, .9), bump=1.1)
+    M['brick'] = ph_pbr('dark_brick_wall', as_='firebrick', res='1k', tint=(.42, .34, .29), bump=1.2)
+    M['slab'] = ph_pbr('rock_surface', as_='slab', res='1k', tint=(.78, .74, .72), bump=1.)
+    M['beam'] = ph_pbr('rough_wood', as_='beam', tint=(.66, .43, .27), bump=1.1)
+    M['boards'] = ph_pbr('weathered_planks', as_='boards', tint=(1.15, .82, .58), bump=1.)
+    M['trim'] = ph_pbr('walnut_veneer', as_='trim', res='1k', tint=(.40, .30, .23), bump=.5)
+    M['iron'] = pbr('iron', color=(.022, .021, .02), rough=.48, metal=.7)
+    M['glass'] = pbr('glass', color=(.9, .95, 1), rough=.02, transmission=1.)
+    M['brass'] = pbr('brass', color=(.62, .43, .18), rough=.28, metal=1.)
+    return M
+
+
+# ---------- parts ----------
+def floor(M):
+    return [sheet('floor', (0, 0, 0), (1, 0, 0), (0, 1, 0), (X0, X1), (Y0, Y1), [(X0 + 1.7, X0 + 3.4, 3.72, Y1)], M['floor'], uv=2.1)]
+
+
+def walls(M):
+    x, z = WIN['x'], WIN['z']; p = M['plaster']; out = []
+    north = sheet('wall_n', (0, Y1, 0), (1, 0, 0), (0, 0, 1), (X0, X1), (0, H), [(*x, *z), (FX - BW / 2 + .06, FX + BW / 2 - .06, 0, H)], p, uv=2.6)
+    y, zw = WIN_W['y'], WIN_W['z']
+    west = sheet('wall_w', (X0, 0, 0), (0, 1, 0), (0, 0, 1), (Y0, Y1), (0, H), [(*y, *zw)], p, uv=2.6)
+    east = sheet('wall_e', (X1, 0, 0), (0, 1, 0), (0, 0, 1), (Y0, Y1), (0, H), [(*DOOR['y'], 0, DOOR['h'])], p, uv=2.6, flip=True)
+    south = sheet('wall_s', (0, Y0, 0), (1, 0, 0), (0, 0, 1), (X0, X1), (0, H), [], p, uv=2.6, flip=True)
+    out += [north, west, east, south]
+    # the windows' plastered reveals
+    r = REVEAL
+    out.append(sheet('rev_n0', (x[0], Y1, 0), (0, 1, 0), (0, 0, 1), (0, r), z, [], p, uv=2.6))
+    out.append(sheet('rev_n1', (x[1], Y1, 0), (0, 1, 0), (0, 0, 1), (0, r), z, [], p, uv=2.6, flip=True))
+    out.append(sheet('rev_n2', (0, Y1, z[1]), (1, 0, 0), (0, 1, 0), x, (0, r), [], p, uv=2.6, flip=True))
+    out.append(sheet('rev_w0', (X0, y[0], 0), (-1, 0, 0), (0, 0, 1), (0, r), zw, [], p, uv=2.6))
+    out.append(sheet('rev_w1', (X0, y[1], 0), (-1, 0, 0), (0, 0, 1), (0, r), zw, [], p, uv=2.6, flip=True))
+    out.append(sheet('rev_w2', (X0, 0, zw[1]), (0, 1, 0), (-1, 0, 0), y, (0, r), [], p, uv=2.6, flip=True))
+    return [join(out, 'walls')]
+
+
+def skirting(M):
+    t = M['trim']; out = []; h, d = .13, .018
+    def run(a, b, axis, at, inward):
+        size = (b - a, d, h) if axis == 'x' else (d, b - a, h)
+        c = ((a + b) / 2, at + inward * d / 2, h / 2) if axis == 'x' else (at + inward * d / 2, (a + b) / 2, h / 2)
+        out.append(block('skirting', size, c, t, bevel=.005, uv=.9, skip=('-z', '+y' if axis == 'x' and inward < 0 else '-y' if axis == 'x' else '+x' if inward < 0 else '-x')))
+    run(X0, FX - BW / 2, 'x', Y1, -1); run(FX + BW / 2, X1, 'x', Y1, -1); run(X0, X1, 'x', Y0, 1)
+    run(Y0, Y1, 'y', X0, 1); run(Y0, DOOR['y'][0] - .09, 'y', X1, -1); run(DOOR['y'][1] + .09, Y1, 'y', X1, -1)
+    return [join(out, 'skirting')]
+
+
+def ceiling(M):
+    out = [sheet('ceiling', (0, 0, H), (1, 0, 0), (0, 1, 0), (X0, X1), (Y0, Y1), [], M['boards'], uv=1.7, flip=True)]
+    for p in out[0].data.uv_layers[0].data: p.uv = (p.uv[1], p.uv[0])                    # boards across the beams
+    beams = []
+    for i, x in enumerate((-4.45, -3.55 + .1, -2.4 + 0, -1.35, -.3, .75, 1.7)):
+        if i in (1, 5): x += .0
+        beams.append(block('beam', (.17, Y1 - Y0 + .1, .21), (x, (Y0 + Y1) / 2, H - .095), M['beam'], bevel=.012, uv=1.35, turn=None, rough=.012, seed=i, sub=.22, skip=('+z', '+y', '-y')))
+    # the wall plates they rest on
+    beams.append(block('plate', (X1 - X0, .09, .16), ((X0 + X1) / 2, Y0 + .045, H - .30), M['beam'], bevel=.01, uv=1.35, turn='yz', rough=.008, seed=11, sub=.25, skip=('-y', '-x', '+x')))
+    for b in beams[:-1]:                                                                    # the grain runs along
+        pass
+    out.append(join(beams, 'beams'))
+    return out
+
+
+def chimney(M):
+    """The breast as one skin of stone, laid over left side, front and right side, pushed out by the stones' real relief."""
+    R = Relief('rustic_stone_wall'); T = 1.75; DEEP = .042; out = []
+    d = Y1 - BREAST; L = d + BW + d; x0, x1 = FX - BW / 2, FX + BW / 2; r = .035
+    def base(s):
+        # position and outward normal along the way round, corners rounded
+        if s < d - r: return Vector((x0, Y1 - s, 0)), Vector((-1, 0, 0))
+        if s < d + r:
+            a = (s - d + r) / (2 * r) * math.pi / 2; n = Vector((-math.cos(a), -math.sin(a), 0)); return Vector((x0 + r, BREAST + r, 0)) + n * r, n
+        if s < d + BW - r: return Vector((x0 + s - d, BREAST, 0)), Vector((0, -1, 0))
+        if s < d + BW + r:
+            a = (s - d - BW + r) / (2 * r) * math.pi / 2; n = Vector((math.sin(a), -math.cos(a), 0)); return Vector((x1 - r, BREAST + r, 0)) + n * r, n
+        return Vector((x1, BREAST + s - d - BW, 0)), Vector((1, 0, 0))
+    o0, o1 = d + BW / 2 - OPEN_W / 2, d + BW / 2 + OPEN_W / 2; top = HEARTH + OPEN_H
+    def lines(a, b, step, keep):
+        c = sorted({a, b, *[k for k in keep if a < k < b]}); g = []
+        for p, q in zip(c, c[1:]):
+            n = max(1, round((q - p) / step)); g += [p + (q - p) * i / n for i in range(n)]
+        return g + [b]
+    S = lines(0, L, .0135, [o0, o1]); Z = lines(0, H, .0135, [HEARTH, top])
+    bm = bmesh.new(); uvl = bm.loops.layers.uv.new('UVMap'); V = {}
+    def vert(i, j):
+        if (i, j) not in V:
+            s, z = S[i], Z[j]; p, n = base(s); h = R(s / T, z / T)
+            edge = min(1, min(abs(s - 0), abs(s - L)) / .05)
+            V[i, j] = bm.verts.new(p + n * (DEEP * (h - .25) * edge) + Vector((0, 0, z)))
+        return V[i, j]
+    for i in range(len(S) - 1):
+        for j in range(len(Z) - 1):
+            s, z = (S[i] + S[i + 1]) / 2, (Z[j] + Z[j + 1]) / 2
+            if o0 < s < o1 and HEARTH < z < top: continue
+            if z < HEARTH and d + .02 < s < d + BW - .02: continue                         # behind the hearth
+            q = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)]
+            f = bm.faces.new([vert(*k) for k in q])
+            for l, (a, b) in zip(f.loops, q): l[uvl].uv = (S[a] / T, Z[b] / T)
+    # the opening's cheeks: the stones carried round into it
+    iS = {round(s, 6): i for i, s in enumerate(S)}; jZ = {round(z, 6): j for j, z in enumerate(Z)}; i0, i1, j0, j1 = iS[round(o0, 6)], iS[round(o1, 6)], jZ[round(HEARTH, 6)], jZ[round(top, 6)]
+    N = 9; W = .115
+    for side, i in ((1, i0), (-1, i1)):
+        prev = [vert(i, j) for j in range(j0, j1 + 1)]; start = [v.co.copy() for v in prev]
+        for k in range(1, N + 1):
+            t = k / N; row = []
+            for m, j in enumerate(range(j0, j1 + 1)):
+                s, z = S[i] + side * -1 * 0, Z[j]; h = R((S[i] + side * t * W) / T, z / T)
+                y = start[m].y + (BREAST + W - start[m].y) * t
+                row.append(bm.verts.new((start[m].x + side * DEEP * .8 * (h - R(S[i] / T, z / T)) * min(1, t * 3), y, z)))
+            for m in range(len(row) - 1):
+                q = [prev[m], prev[m + 1], row[m + 1], row[m]] if side > 0 else [prev[m], row[m], row[m + 1], prev[m + 1]]
+                f = bm.faces.new(q)
+                for l in f.loops: l[uvl].uv = ((S[i] + side * (l.vert.co.y - BREAST)) / T, l.vert.co.z / T)
+            prev = row
+    st = add('chimney', bm, M['stone'], angle=75)
+    m = st.modifiers.new('d', 'DECIMATE'); m.ratio = .20; apply(st)
+    for p in st.data.polygons: p.use_smooth = True
+    out.append(st)
+    # iron lintel under the stones, an oak mantel above
+    out.append(block('lintel', (OPEN_W + .22, .125, .035), (FX, BREAST + .05, top + .012), M['iron'], bevel=.003, uv=.5))
+    out.append(block('mantel', (2.36, .30, .19), (FX, BREAST - .115, 1.40), M['beam'], bevel=.014, uv=1.5, turn='yz', rough=.016, seed=5, sub=.05, seg=3, skip=()))
+    for dx in (-.78, .78): out.append(block('corbel', (.15, .22, .20), (FX + dx, BREAST - .085, 1.21), M['beam'], bevel=.014, uv=1.4, rough=.012, seed=int(dx * 10) + 30, sub=.05))
+    return out
+
+
+def hearth(M):
+    out = []; w, front = 2.62, 3.12; x0, x1 = FX - w / 2, FX + w / 2; R = Relief('rustic_stone_wall'); T = 1.75; DEEP = .038
+    # its stone foot, front and ends
+    top = HEARTH - .055; d = BREAST - front; L = d + w + d; bm = bmesh.new(); uvl = bm.loops.layers.uv.new('UVMap')
+    S = [L * i / 236 for i in range(237)]; Z = [top * j / 22 for j in range(23)]; r = .03
+    def base(s):
+        if s < d - r: return Vector((x0, BREAST - s, 0)), Vector((-1, 0, 0))
+        if s < d + r: a = (s - d + r) / (2 * r) * math.pi / 2; n = Vector((-math.cos(a), -math.sin(a), 0)); return Vector((x0 + r, front + r, 0)) + n * r, n
+        if s < d + w - r: return Vector((x0 + s - d, front, 0)), Vector((0, -1, 0))
+        if s < d + w + r: a = (s - d - w + r) / (2 * r) * math.pi / 2; n = Vector((math.sin(a), -math.cos(a), 0)); return Vector((x1 - r, front + r, 0)) + n * r, n
+        return Vector((x1, front + s - d - w, 0)), Vector((1, 0, 0))
+    V = [[None] * len(Z) for _ in S]
+    for i, s in enumerate(S):
+        p, n = base(s)
+        for j, z in enumerate(Z): V[i][j] = bm.verts.new(p + n * DEEP * (R(s / T + .37, z / T + .21) - .55) + Vector((0, 0, z)))
+    for i in range(len(S) - 1):
+        for j in range(len(Z) - 1):
+            f = bm.faces.new([V[i][j], V[i + 1][j], V[i + 1][j + 1], V[i][j + 1]])
+            for l, (a, b) in zip(f.loops, ((i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1))): l[uvl].uv = (S[a] / T + .37, Z[b] / T + .21)
+    foot = add('hearth_foot', bm, M['stone'], angle=75); m = foot.modifiers.new('d', 'DECIMATE'); m.ratio = .5; apply(foot); out.append(foot)
+    # two thick slabs with a joint, worn along the edge
+    for k, (a, b) in enumerate(((x0 - .035, FX + .31), (FX + .316, x1 + .035))):
+        o = block('slab', (b - a, BREAST - front + .045 + .02, .062), ((a + b) / 2, (front - .045 + BREAST + .02) / 2, HEARTH - .031), M['slab'], bevel=.012, seg=3, uv=1.6, rough=.0065, seed=40 + k, sub=.06, skip=('+y',))
+        out.append(o)
+    return out
+
+
+def firebox(M):
+    """Splayed brick cheeks, a back that leans forward, a smoke throat: what the fire lights from inside. Seen only through the opening."""
+    b = M['brick']; bm = bmesh.new(); uvl = bm.loops.layers.uv.new('UVMap')
+    y0, y1 = BREAST + .11, BREAST + .56; w0, w1 = OPEN_W / 2 + .012, OPEN_W / 2 - .13; z0, z1 = HEARTH, HEARTH + OPEN_H + .22; lean = .10; T = 1.05
+    def quad(P, U, n=8, m=8):
+        P = [Vector(p) for p in P]; g = [[None] * (m + 1) for _ in range(n + 1)]
+        for i in range(n + 1):
+            for j in range(m + 1):
+                a, c = i / n, j / m; p = (P[0] * (1 - a) + P[1] * a) * (1 - c) + (P[3] * (1 - a) + P[2] * a) * c
+                g[i][j] = (bm.verts.new(p), ((U[0][0] * (1 - a) + U[1][0] * a) * (1 - c) + (U[3][0] * (1 - a) + U[2][0] * a) * c, (U[0][1] * (1 - a) + U[1][1] * a) * (1 - c) + (U[3][1] * (1 - a) + U[2][1] * a) * c))
+        for i in range(n):
+            for j in range(m):
+                k = [g[i][j], g[i + 1][j], g[i + 1][j + 1], g[i][j + 1]]; f = bm.faces.new([x[0] for x in k])
+                for l, x in zip(f.loops, k): l[uvl].uv = (x[1][0] / T, x[1][1] / T)
+    zs = z0 + .32
+    quad([(FX - w0, y0, z0), (FX - w1, y1, z0), (FX - w1, y1, z1), (FX - w0, y0, z1)], [(0, 0), (.47, 0), (.47, z1 - z0), (0, z1 - z0)])
+    quad([(FX + w1, y1, z0), (FX + w0, y0, z0), (FX + w0, y0, z1), (FX + w1, y1, z1)], [(.47 + 2 * w1, 0), (.94 + 2 * w1, 0), (.94 + 2 * w1, z1 - z0), (.47 + 2 * w1, z1 - z0)])
+    quad([(FX - w1, y1, z0), (FX + w1, y1, z0), (FX + w1, y1, zs), (FX - w1, y1, zs)], [(.47, 0), (.47 + 2 * w1, 0), (.47 + 2 * w1, zs - z0), (.47, zs - z0)])
+    quad([(FX - w1, y1, zs), (FX + w1, y1, zs), (FX + w1, y1 - lean, z1), (FX - w1, y1 - lean, z1)], [(.47, zs - z0), (.47 + 2 * w1, zs - z0), (.47 + 2 * w1, z1 - z0), (.47, z1 - z0)])
+    quad([(FX - w0, y0, z1), (FX - w1, y1, z1), (FX + w1, y1, z1), (FX + w0, y0, z1)], [(0, 0), (0, .5), (.7, .5), (.95, 0)])
+    # behind the lintel, so that no light leaks over it
+    quad([(FX + w0, y0, HEARTH + OPEN_H), (FX - w0, y0, HEARTH + OPEN_H), (FX - w0, y0, z1), (FX + w0, y0, z1)], [(0, 0), (.95, 0), (.95, .2), (0, .2)], 8, 2)
+    quad([(FX - w0 - .1, BREAST - .02, z0), (FX + w0 + .1, BREAST - .02, z0), (FX + w1, y1, z0), (FX - w1, y1, z0)], [(0, 0), (1.1, 0), (.95, .55), (.15, .55)])
+    return [add('firebox', bm, b, angle=30)]
+
+
+def window(M, width, height, cols, rows, mat=None):
+    """An oak casement in its own plane: x along it from the middle, z up from the sill, room side at -y."""
+    t = mat or M['trim']; out = []; f, d = .062, .06; w, h = width, height
+    def bar(sx, sz, x, z, dy=.0, dep=d, bev=.006): out.append(block('win', (sx, dep, sz), (x, dy, z), t, bevel=bev, uv=.7, turn='y' if sz > sx else None, skip=('+y',)))
+    bar(f, h, -w / 2 + f / 2, h / 2); bar(f, h, w / 2 - f / 2, h / 2); bar(w - 2 * f, f, 0, h - f / 2); bar(w - 2 * f, f, 0, f / 2)
+    leaves = 2; lw = (w - 2 * f) / leaves; s = .048
+    for k in range(leaves):
+        cx = -w / 2 + f + lw * (k + .5)
+        for sx in (-1, 1): bar(s, h - 2 * f, cx + sx * (lw / 2 - s / 2), h / 2, -.012, .045)
+        for z in (f + s / 2, h - f - s / 2): bar(lw - 2 * s, s, cx, z, -.012, .045)
+        iw, ih = lw - 2 * s, h - 2 * f - 2 * s
+        for c in range(1, cols): bar(.02, ih, cx - iw / 2 + iw * c / cols, h / 2, -.008, .028, .004)
+        for r in range(1, rows): bar(iw, .02, cx, f + s + ih * r / rows, -.008, .0275, .004)
+    for sx in (-1, 1): out.append(block('latch', (.016, .02, .11), (sx * .026, -.045, h * .45), M['brass'], bevel=.004, uv=.3))
+    out.append(block('handle', (.09, .014, .018), (.06, -.058, h * .45), M['brass'], bevel=.005, uv=.3))
+    return out
+
+
+def pane(width, height, M):
+    bm = bmesh.new(); w, h = width / 2, height
+    f = bm.faces.new([bm.verts.new(p) for p in ((-w, 0, 0), (w, 0, 0), (w, 0, h), (-w, 0, h))]); return add('pane', bm, M['glass'], smooth=False)
+
+
+def windows(M):
+    out = []; x, z = WIN['x'], WIN['z']; w, h = x[1] - x[0], z[1] - z[0]
+    n = window(M, w, h, 2, 5); g = pane(w - .1, h - .1, M); g.data.transform(Matrix.Translation((0, 0, .05)))
+    for o in [*n, g]: o.data.transform(Matrix.Translation((sum(x) / 2, Y1 + REVEAL - .03, z[0])))
+    out += [join(n, 'window_n'), g]; g.name = 'pane_n'
+    y, z = WIN_W['y'], WIN_W['z']; w, h = y[1] - y[0], z[1] - z[0]
+    n = window(M, w, h, 3, 4); g = pane(w - .1, h - .1, M); g.data.transform(Matrix.Translation((0, 0, .05)))
+    T = Matrix.Translation((X0 - REVEAL + .03, sum(y) / 2, z[0])) @ Matrix.Rotation(math.pi / 2, 4, 'Z')
+    for o in [*n, g]: o.data.transform(T)
+    out += [join(n, 'window_w'), g]; g.name = 'pane_w'
+    # a deep oak sill in each, the one by the fire wide enough to sit on
+    x, z = WIN['x'], WIN['z']
+    out.append(block('sill_n', (x[1] - x[0] + .10, REVEAL + .07, .038), (sum(x) / 2, Y1 + REVEAL / 2 - .065, z[0] - .012), M['trim'], bevel=.008, uv=1., skip=('+y',)))
+    out.append(block('sill_w', (REVEAL + .05, y[1] - y[0] + .10, .034), (X0 - REVEAL / 2 + .055, sum(y) / 2, WIN_W['z'][0] - .012), M['trim'], bevel=.008, uv=1., turn='z', skip=('-x',)))
+    return out
+
+
+def door(M):
+    """A plank door with iron strap hinges, shut."""
+    y0, y1 = DOOR['y']; h = DOOR['h']; t = M['trim']; out = []
+    n = 6; w = (y1 - y0 - .012) / n
+    for i in range(n): out.append(block('plank', (.045, w - .003, h - .012), (X1 + .035, y0 + .006 + w * (i + .5), h / 2 + .003), t, bevel=.006, uv=1.1, turn='x', skip=('+x', '-z'), offset=(i * .17, i * .31)))
+    for z in (.28, h - .28):
+        out.append(block('strap', (.007, y1 - y0 - .16, .038), (X1 + .010, (y0 + y1) / 2 - .06, z), M['iron'], bevel=.0025, uv=.3))
+        for k in range(5): out.append(block('nail', (.007, .014, .014), (X1 + .005, y0 + .09 + k * .15, z), M['iron'], bevel=.003, uv=.3))
+    a = .085
+    for y in (y0 - a / 2, y1 + a / 2): out.append(block('jamb', (.035, a, h + a), (X1 - .012, y, (h + a) / 2), t, bevel=.006, uv=1.1, turn='x', skip=('+x', '-z')))
+    out.append(block('head', (.035, y1 - y0, a), (X1 - .012, (y0 + y1) / 2, h + a / 2), t, bevel=.006, uv=1.1, skip=('+x',)))
+    # a lever handle on its plate
+    out.append(block('plate', (.006, .042, .20), (X1 + .010, y1 - .095, 1.0), M['iron'], bevel=.003, uv=.3))
+    out.append(block('stem', (.045, .016, .016), (X1 - .012, y1 - .095, 1.03), M['iron'], bevel=.006, uv=.3))
+    out.append(block('lever', (.014, .115, .018), (X1 - .034, y1 - .145, 1.03), M['iron'], bevel=.006, uv=.3))
+    return [join(out, 'door')]
+
+
+def build():
+    M = materials(); out = []
+    for part in (floor, walls, skirting, ceiling, chimney, hearth, firebox, windows, door): out += part(M)
+    return M, out
+
+
+if __name__ == '__main__':
+    import sys, time
+    reset(); t = time.time(); M, objs = build(); print('built', time.time() - t)
+    for o in objs: print(f'{o.name:14s} {tris([o]):7d}')
+    def light(kind, at, energy, color, size=.3, **k):
+        L = bpy.data.lights.new('l', kind); L.energy = energy; L.color = color
+        if kind == 'AREA': L.size = size
+        else: L.shadow_soft_size = size
+        o = bpy.data.objects.new('l', L); o.location = at; bpy.context.scene.collection.objects.link(o); return o
+    light('POINT', (FX, 3.93, .62), 60, (1, .42, .12), .12); light('POINT', (.62, .1, 1.35), 22, (1, .68, .40), .12); light('POINT', (-4.5, 0, 1.6), 30, (1, .68, .40), .12)
+    w = bpy.data.worlds.new('w'); bpy.context.scene.world = w; w.use_nodes = True; w.node_tree.nodes['Background'].inputs[0].default_value = (.10, .19, .42, 1); w.node_tree.nodes['Background'].inputs[1].default_value = .6
+    out = sys.argv[1]
+    for name, at, look, fov in (('a', (.1, -.9, 1.0), (-1.2, 4, 1.05), 44), ('b', (1.5, -2.0, 1.6), (-2.3, 3.4, .95), 58), ('c', (-2.1, 2.0, .9), (-2.4, 3.7, .75), 50)):
+        if len(sys.argv) > 2 and name not in sys.argv[2]: continue
+        t = time.time(); preview(f'{out}_{name}.jpg', at, look, fov, spp=40, exposure=.6); print(name, time.time() - t)
