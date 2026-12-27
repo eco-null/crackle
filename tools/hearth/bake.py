@@ -16,6 +16,7 @@ from shell import X0, X1, Y0, Y1, H
 
 GRID = (22, 21, 9)                                        # x, y, z cells of the coarse grid
 GAP = .012                                                # half a probe
+LEAN = .75                                                # how far a surface leans, see lean()
 
 
 def looks(out):
@@ -115,7 +116,7 @@ def unwrap(objs, size, fill=.70):
 
 
 def prep(blend, out, size):
-    bpy.ops.wm.open_mainfile(filepath=blend); os.makedirs(out, exist_ok=True); sc = bpy.context.scene; info = {}
+    bpy.ops.wm.open_mainfile(filepath=blend); os.makedirs(out, exist_ok=True); sc = bpy.context.scene; info = {}; import colours; colours.harmonize(out)
     for o in [o for o in bpy.data.objects if o.type == 'MESH' and o.get('bake') in ('map', 'vert')]: triangulate(o)
     ours = [o for o in bpy.data.objects if o.get('bake') in ('map', 'vert')]; leafy = lambda o: any(m and not m.use_backface_culling or m and 'leaves' in m.name for m in o.data.materials)
     unseen([o for o in ours if not leafy(o) and not o.name.startswith(('firebox', 'fire_'))], [o for o in ours if not leafy(o)])           # one may put one's head into the fireplace
@@ -141,20 +142,33 @@ def prep(blend, out, size):
     geometry(out); looks(out)
     for o in bpy.data.objects:
         if o.get('bake') == 'none': o.hide_render = True                                       # panes let light through as if they were open
-    info['lamps'] = json.loads(sc['lamps']); info['candles'] = json.loads(sc['candles']); info['steam'] = json.loads(sc.get('steam', '[]')); sc['info'] = json.dumps(info); json.dump(info, open(f'{out}/info.json', 'w')); bpy.ops.wm.save_as_mainfile(filepath=f'{out}/bake.blend')
+    import view
+    info['shades'] = view.SHADES; info['lean'] = LEAN; info['lamps'] = json.loads(sc['lamps']); info['candles'] = json.loads(sc['candles']); info['steam'] = json.loads(sc.get('steam', '[]')); sc['info'] = json.dumps(info); json.dump(info, open(f'{out}/info.json', 'w')); bpy.ops.wm.save_as_mainfile(filepath=f'{out}/bake.blend')
+
+
+def lean(axis):
+    """Every surface shaded as if it leant toward one of the world's axes: how much brighter or darker it then is tells where its light comes from."""
+    for m in bpy.data.materials:
+        if not m.use_nodes: continue
+        nt = m.node_tree
+        for b in [n for n in nt.nodes if n.type == 'BSDF_PRINCIPLED']:
+            g = nt.nodes.new('ShaderNodeNewGeometry'); a = nt.nodes.new('ShaderNodeVectorMath'); a.inputs[1].default_value = [LEAN * (i == axis) for i in range(3)]; u = nt.nodes.new('ShaderNodeVectorMath'); u.operation = 'NORMALIZE'
+            nt.links.new(g.outputs['Normal'], a.inputs[0]); nt.links.new(a.outputs[0], u.inputs[0]); nt.links.new(u.outputs[0], b.inputs['Normal'])
 
 
 def light(out, which, spp, size, threads):
+    """which: S (lamps, candles, dusk), F0 F1 F2 (the fire at the left, in the middle, at the right), SX SY SZ and FX FY FZ (the same light on leaning surfaces, half as fine), N (which way the surfaces face)."""
     import view
     bpy.ops.wm.open_mainfile(filepath=f'{out}/bake.blend'); sc = bpy.context.scene; info = json.loads(sc['info'])
-    if which == 'S':
-        view.lights(fire=0); view.glow(1.8)
+    way = 'XYZ'.find(which[-1:]) if which != 'N' else -1
+    if which[0] in 'SN':
+        view.lights(fire=0); view.glow(view.SHADES)
         for m in bpy.data.materials:                                                           # coals shine with the fire, not with the lamps
             if m.get('glow'):
                 for n in m.node_tree.nodes:
                     if n.type == 'BSDF_PRINCIPLED': n.inputs['Emission Strength'].default_value = 0
     else:
-        view.lights(fire=1, lamps=0, sky=0, only=int(which[1]))
+        view.lights(fire=1, lamps=0, sky=0, only=int(which[1]) if way < 0 else None)
         for m in bpy.data.materials:
             if m.use_nodes and not m.get('glow'):
                 for n in m.node_tree.nodes:
@@ -164,22 +178,25 @@ def light(out, which, spp, size, threads):
             for n in m.node_tree.nodes:
                 if n.type == 'BSDF_PRINCIPLED':
                     for l in list(n.inputs['Normal'].links): m.node_tree.links.remove(l)
+    if way >= 0: lean(way)
     sc.render.engine = 'CYCLES'; c = sc.cycles; c.samples = spp; c.use_adaptive_sampling = False; c.device = 'CPU'; c.max_bounces = 7; c.diffuse_bounces = 6; c.glossy_bounces = 2; c.transparent_max_bounces = 12
     c.caustics_reflective = c.caustics_refractive = False; c.sample_clamp_indirect = 6; sc.render.threads_mode = 'FIXED'; sc.render.threads = threads; c.use_auto_tile = True; c.tile_size = 2048
     b = sc.render.bake; b.use_pass_direct = b.use_pass_indirect = True; b.use_pass_color = False; b.margin = 0; b.use_clear = True
-    for name in os.environ.get('PARTS', 'ABGV'):                                                # PARTS=BGV takes up a pass that was cut short
+    for name in os.environ.get('PARTS', 'AB' if way >= 0 or which == 'N' else 'ABGV'):                                                # PARTS=BGV takes up a pass that was cut short
         t = time.time(); o = bpy.data.objects[name]; o.hide_set(False); bpy.ops.object.select_all(action='DESELECT'); o.select_set(True); bpy.context.view_layer.objects.active = o
         if name == 'V':
             a = o.data.color_attributes.new(name='bake', type='FLOAT_COLOR', domain='CORNER'); o.data.color_attributes.active_color = a; b.target = 'VERTEX_COLORS'; c.samples = max(8, round(spp * 1.5))
             bpy.ops.object.bake(type='DIFFUSE'); v = np.empty(len(a.data) * 4, np.float32); a.data.foreach_get('color', v); np.save(f'{out}/{which}_V.npy', v.reshape(-1, 4)[:, :3].astype(np.float16))
         else:
             W, Hh = info[name]
-            if name != 'G': W, Hh = round(W * size), round(Hh * size)
-            c.samples = spp if name != 'G' else spp * 6
+            if name != 'G': W, Hh = (W // 2, Hh // 2) if way >= 0 or which == 'N' else (round(W * size), round(Hh * size))
+            c.samples = 1 if which == 'N' else spp if name != 'G' else spp * 6
             im = bpy.data.images.new('bake', W, Hh, alpha=True, float_buffer=True); im.generated_color = (0, 0, 0, 0); o.data.uv_layers['LM'].active = True; b.target = 'IMAGE_TEXTURES'
             for m in o.data.materials:
                 nt = m.node_tree; n = nt.nodes.get('BAKE') or nt.nodes.new('ShaderNodeTexImage'); n.name = 'BAKE'; n.image = im; nt.nodes.active = n
-            bpy.ops.object.bake(type='DIFFUSE'); v = np.empty(W * Hh * 4, np.float32); im.pixels.foreach_get(v); np.save(f'{out}/{which}_{name}.npy', v.reshape(Hh, W, 4).astype(np.float16))
+            if which == 'N': bpy.ops.object.bake(type='NORMAL', normal_space='OBJECT')
+            else: bpy.ops.object.bake(type='DIFFUSE')
+            v = np.empty(W * Hh * 4, np.float32); im.pixels.foreach_get(v); np.save(f'{out}/{which}_{name}.npy', v.reshape(Hh, W, 4).astype(np.float16))
         print(which, name, round(time.time() - t, 1), 's', flush=True)
 
 
@@ -196,7 +213,7 @@ def coverage(out, name, W, Hh):
     return m > 0
 
 
-def clean(out, passes=('S', 'F0', 'F1', 'F2')):
+def clean(out, passes=('S', 'F0', 'F1', 'F2', 'SX', 'SY', 'SZ', 'FX', 'FY', 'FZ')):
     import cv2, pyoidn
     info = json.load(open(f'{out}/info.json'))
     for name in 'AB':
@@ -204,7 +221,11 @@ def clean(out, passes=('S', 'F0', 'F1', 'F2')):
             f = f'{out}/{w}_{name}.npy'
             if not os.path.exists(f): continue
             v = np.load(f).astype(np.float32); Hh, W = v.shape[:2]; ok = coverage(out, name, W, Hh) & (v[..., 3] > 0); c = np.nan_to_num(v[..., :3])
-            c = fill(c, ok); lum = c @ np.array([.2126, .7152, .0722], np.float32); c *= np.minimum(1, (cv2.medianBlur(lum, 5) * 3.5 + 2e-3) / (lum + 1e-6))[..., None]                 # a lone bright texel is chance, not light
+            # a lone bright texel is a small lamp that few rays found: what it has over its neighbours is shared out among them, never thrown away, or the small lamps go out
+            lum = c @ np.array([.2126, .7152, .0722], np.float32); med = cv2.medianBlur(fill(lum, ok), 5); near = cv2.GaussianBlur(lum * ok, (0, 0), 3) / (cv2.GaussianBlur(ok.astype(np.float32), (0, 0), 3) + 1e-4)
+            k = np.minimum(1, (np.maximum(med, near) * 2.5 + 2e-3) / (lum + 1e-6))[..., None]; over = c * (1 - k) * ok[..., None]; c = c * k
+            for s in (1.6, 3.2): share = cv2.GaussianBlur(ok.astype(np.float32), (0, 0), s); c += cv2.GaussianBlur(over / (share[..., None] + 1e-3), (0, 0), s) * ok[..., None] * .5
+            c = fill(c, ok)
             c = np.minimum(c, 60); c = pyoidn.denoise(np.ascontiguousarray(c), hdr=True, filter_type='RTLightmap'); np.save(f'{out}/{w}_{name}_clean.npy', fill(np.maximum(c, 0), ok).astype(np.float16)); print('clean', w, name, W, Hh, round(float(ok.mean()), 3), flush=True)
 
 
@@ -224,6 +245,6 @@ def geometry(out):
 
 if __name__ == '__main__':
     a = sys.argv
-    if a[1] == 'prep': prep(a[2], a[3], int(a[4]) if len(a) > 4 else 2048)
+    if a[1] == 'prep': prep(a[2], a[3], int(a[4]) if len(a) > 4 else 3072)
     elif a[1] == 'light': light(a[2], a[3], int(a[4]), float(a[5]), int(a[6]) if len(a) > 6 else 4)
-    elif a[1] == 'clean': clean(a[2], a[3:] or ('S', 'F0', 'F1', 'F2'))
+    elif a[1] == 'clean': clean(a[2], *([a[3:]] if a[3:] else []))

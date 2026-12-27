@@ -1334,7 +1334,7 @@ def dial():
         nt.links.new(n.outputs['Color'], b.inputs['Emission Color'])
         k = json.loads(m['pbr']); k['emit'] = p; m['pbr'] = json.dumps(k)
     return m
-GLOW = 1.1
+GLOW = .30                                     # the dial of the receiver: a small lamp behind glass, no more
 
 
 # ---- console -----------------------------------------------------------------------------------------------------------------------

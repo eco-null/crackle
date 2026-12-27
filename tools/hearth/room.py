@@ -124,11 +124,11 @@ def deck_proxy():
 def furnish(M):
     rnd = random.Random(3)
     # ---- the seating round the fire ----
-    rug = abo('B0735VV7XT', (-2.62, 1.80, .001), 0, 1.02, 9000, bake='map', dens=1.1)
+    rug = abo('B0735VV7XT', (-2.62, 1.80, .001), 0, 1.02, 9000, bake='map', dens=1.2)
     sofa = abo('B0714QGC72', (-4.36, 1.50, 0), 90, 1., 30000, bake='map', dens=1.15)
     chair = abo('B071W5V75T', (-1.00, 2.36, 0), -50, 1., 15000, bake='map', dens=1.15)
-    CT = (-2.66, 1.62); table = abo('B07HSG8DPR', (*CT, 0), 24, .92, 1336, bake='map', dens=1.2)
-    side = ph('side_table_tall_01', (-.22, 3.02, 0), 10, .80, None, bake='map', dens=1.2)
+    CT = (-2.66, 1.62); table = abo('B07HSG8DPR', (*CT, 0), 24, .92, 1336, bake='map', dens=1.7)
+    side = ph('side_table_tall_01', (-.22, 3.02, 0), 10, .80, None, bake='map', dens=1.9)
 
     # ---- on the coffee table ----
     tz = drop(CT, table); on = lambda dx, dy: (CT[0] + dx, CT[1] + dy, tz)
@@ -255,7 +255,7 @@ def library(m, M):
     # ---- under and round the turntable ----
     c = m.console(); put(c, (0, 0, 0), bake='map', dens=1.25)
     for o in c:
-        if 'top' in o.name: o['dens'] = 2.2
+        if 'top' in o.name: o['dens'] = 3.4                                     # right before the eye, and full of small shadows
         if 'records' in o.name: o['bake'] = 'vert'
     put(m.receiver(), m.RECEIVER_AT); put(m.headphones(), (-.62, .02, TABLE_Z), 22); ph('potted_plant_04', (-.96, .06, TABLE_Z), 40, .82, None)     # nothing tall between the eye and the fire
     put(m.mug(), (-.325, -.085, TABLE_Z), -150); STEAM.append((-.325, -.085, TABLE_Z + .085))
@@ -266,7 +266,7 @@ def library(m, M):
     P = []
     for w, x, y, yaw, seed in ((.62, -.995, Y1, 0, 2), (1.0, 1.47, Y1, 0, 5), (3.2, -1.70, Y0, 180, 9)):
         objs, places = m.bookcase(w, 2.5, seed=seed); a = math.radians(yaw)
-        for o in objs: put([o], (x, y, 0), yaw, **(dict(bake='vert') if 'books' in o.name else dict(bake='map', dens=.95)))
+        for o in objs: put([o], (x, y, 0), yaw, **(dict(bake='vert') if 'books' in o.name else dict(bake='map', dens=.8)))
         P += [(x + q[0] * math.cos(a), y + q[1] * math.cos(a), q[2], q[3], q[4], yaw) for q in places]
     shelves(P)
     abo('B07HSGP5PS', (-3.62, Y0 + .30, 0), 180, 1., 4000)
@@ -312,7 +312,7 @@ def candle_heights():
 
 
 def build():
-    reset(); t = time.time(); M, objs = shell.build(); dens = dict(chimney=1.5, hearth_foot=1.3, slab=1.6, mantel=1.6, corbel=1.4, firebox=1.8, ceiling=.55, beams=.75, floor=1.15, lintel=1.)
+    reset(); t = time.time(); M, objs = shell.build(); dens = dict(chimney=1.7, hearth_foot=1.5, slab=2.2, mantel=2., corbel=1.8, firebox=1.8, ceiling=.42, beams=.7, floor=1.15, lintel=1.6, sill_n=1.6, sill_w=1.3, hearthstone=2.6)
     for o in objs:
         base = o.name.split('.')[0]; glass = base.startswith('pane')
         keep([o], bake='none' if glass else 'map', dens=dens.get(base, .85), atlas='A', name=o.name)

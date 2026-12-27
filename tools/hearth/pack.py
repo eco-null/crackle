@@ -155,6 +155,22 @@ def maps():
             lum = np.stack([x @ np.array([.2126, .7152, .0722], np.float32) for x in f], -1)[::-1]; Hh, W = lum.shape[:2]; lum = shrink(lum, W // 4, Hh // 4) + 1e-5; v = lum / lum.sum(2, keepdims=True)
             Image.fromarray((np.clip(v, 0, 1) * 255 + .5).astype(np.uint8)).save(f'{OUT}/sway-{k.lower()}.webp', quality=88, method=6, use_sharp_yuv=True)
 
+def ways():
+    """Which way each spot's light comes from, for the relief to be lit by: fitted to how much brighter the leaning surfaces were (bake.py, lean).
+    What is kept is the part along the surface, a / (1 + |a|) in the page's axes; light(n) / light(g) is then .5 + .5 n.g + a.n, see FRAG."""
+    lum = np.array([.2126, .7152, .0722], np.float32); L = info.get('lean', .75)
+    for k in 'AB':
+        if not os.path.exists(f'{SRC}/N_{k}.npy'): continue
+        N = np.load(f'{SRC}/N_{k}.npy').astype(np.float32)[..., :3] * 2 - 1; ok = np.linalg.norm(N, axis=2) > .5; from_ = __import__('scipy.ndimage', fromlist=['x']).distance_transform_edt(~ok, return_distances=False, return_indices=True); N = N[from_[0], from_[1]]; N /= np.linalg.norm(N, axis=2, keepdims=True); Hh, W = N.shape[:2]
+        for w, name in (('S', 'from'), ('F', 'glare')):
+            f = [f'{SRC}/{w}{x}_{k}_clean.npy' for x in 'XYZ']
+            if not all(map(os.path.exists, f)): continue
+            E0 = sum(np.load(f'{SRC}/{x}_{k}_clean.npy').astype(np.float32) for x in (['S'] if w == 'S' else ['F0', 'F1', 'F2'])) @ lum / (1 if w == 'S' else 3); E0 = shrink(E0, W, Hh); soft = np.quantile(E0, .3) * .02 + 1e-5; A = np.zeros((Hh, W, 3, 3), np.float32); b = np.zeros((Hh, W, 3), np.float32)
+            for i, p in enumerate(f):
+                n = N.copy(); n[..., i] += L; n /= np.linalg.norm(n, axis=2, keepdims=True); ng = (n * N).sum(2); t = n - N * ng[..., None]; r = (np.load(p).astype(np.float32) @ lum + soft) / (E0 + soft) - .5 - .5 * ng; A += t[..., :, None] * t[..., None, :]; b += t * r[..., None]
+            a = np.linalg.solve(A + np.eye(3, dtype=np.float32) * .02, b[..., None])[..., 0]; a = np.stack([a[..., 0], a[..., 2], -a[..., 1]], -1); a /= 1 + np.linalg.norm(a, axis=2, keepdims=True)
+            Image.fromarray((np.clip(a[::-1] * .5 + .5, 0, 1) * 255 + .5).astype(np.uint8)).save(f'{OUT}/{name}-{k.lower()}.webp', quality=90, method=6, use_sharp_yuv=True)
+
 def corner_light(g):
     """The light on each corner of the small things, evened out over the corners that share a point and a normal."""
     key = np.concatenate([g['vi'][:, None].astype(np.int64), np.round(g['nr'] * 20).astype(np.int64)], 1); _, inv = np.unique(key, axis=0, return_inverse=True); inv = inv.reshape(-1); n = np.bincount(inv)
@@ -163,9 +179,12 @@ def corner_light(g):
     first = np.zeros(len(n), np.int64); first[inv] = np.arange(len(inv)); part = np.repeat(g['part'], 3)[first]; at, nr = g['co'][first].astype(np.float64), g['nr'][first].astype(np.float64)
     d, near = cKDTree(np.concatenate([at, part[:, None] * 100.], 1)).query(np.concatenate([at, part[:, None] * 100.], 1), 10, distance_upper_bound=.05, workers=3); none = near == len(at); near[none] = 0
     w = np.exp(-(d / (d[:, 1:6].clip(0, .05).mean(1, keepdims=True) * 1.3 + 1e-6)) ** 2) * np.clip((nr[near] * nr[:, None]).sum(-1), 0, 1) ** 4; w[none] = 0; w[:, 0] = np.maximum(w[:, 0], 1e-3)
+    share = w / w.sum(1, keepdims=True)
     def calm(a):
-        lum = a @ np.array([.2126, .7152, .0722]); top = np.sort(np.where(none, 0, lum[near]), 1)[:, -4] * 2.5 + 1e-4; a = a * np.minimum(1, top / (lum + 1e-9))[:, None]                    # a spark among dark neighbours is no light
-        return np.stack([(a[:, i][near] * w).sum(1) / w.sum(1) for i in range(3)], 1)
+        # a spark among dark neighbours is a small lamp few rays found: shared out among them, not thrown away
+        a = np.array(a, np.float64); lum = a @ np.array([.2126, .7152, .0722]); top = np.sort(np.where(none, 0, lum[near]), 1)[:, -4] * 2.5 + 1e-4; k = np.minimum(1, top / (lum + 1e-9)); over = a * (1 - k)[:, None]; a = a * k[:, None]
+        for i in range(3): a[:, i] += np.bincount(near.ravel(), (over[:, i][:, None] * share).ravel(), len(a))
+        return np.stack([(a[:, i][near] * share).sum(1) for i in range(3)], 1)
     # wool: its corners lie buried in one another and are dark by chance; it takes what the fleece round about gets, less toward its roots
     wool = np.isin(part, [i for i, q in enumerate(info['V_parts']) if q.startswith('sheepskin')]); W = None
     if wool.any(): W = cKDTree(at[wool]).query(at[wool], 120, workers=3)[1]; deep = at[wool][:, 2]; deep = .5 + .5 * np.clip((deep - deep.min()) / (np.quantile(deep, .9) - deep.min()), 0, 1)
@@ -176,7 +195,7 @@ def corner_light(g):
     even = lambda a: calm_all(np.stack([np.bincount(inv, a[:, i]) / n for i in range(3)], 1))[inv]
     sane = lambda a: a * np.minimum(1, 60 / np.maximum(a.max(1, keepdims=True), 1e-6)); get = lambda w: even(sane(np.nan_to_num(np.load(f'{SRC}/{w}_V.npy').astype(np.float64)[:, :3]))) if os.path.exists(f'{SRC}/{w}_V.npy') else np.zeros_like(g['co'], np.float64)
     S = get('S'); F = [get(f'F{i}') for i in range(3)]
-    if 'glow' in g: S = S + g['glow'] * 1.8
+    if 'glow' in g: S = S + g['glow'] * info.get('shades', 1.8)
     f = sum(F); own = f @ np.array([.2126, .7152, .0722]); k = (own / (own + .5))[:, None]; fire = np.array([1., .43, .125]); f = f * (1 - k) + own[:, None] * fire / (fire @ np.array([.2126, .7152, .0722])) * k          # close to the fire its light has its colour
     lum = np.stack([x @ np.array([.2126, .7152, .0722]) for x in F], 1) + 1e-5; v = np.round(lum / lum.sum(1, keepdims=True) * 255); return [rgbm(S), rgbm(f), np.concatenate([v, np.zeros((len(v), 1))], 1).astype(np.uint8)]
 
@@ -196,7 +215,7 @@ def grid():
 
 if __name__ == '__main__':
     for k in 'AB': mesh(k, np.load(f'{SRC}/geo_{k}.npz'))
-    g = dict(np.load(f'{SRC}/geo_V.npz')); mesh('V', g, corner_light(g)); maps(); grid(); head.update(lo=LO.tolist(), span=SPAN)
+    g = dict(np.load(f'{SRC}/geo_V.npz')); mesh('V', g, corner_light(g)); maps(); ways(); grid(); head.update(lo=LO.tolist(), span=SPAN)
     for k in ('lamps', 'candles', 'steam'): head[k] = info.get(k, [])
     j = json.dumps(head, separators=(',', ':')).encode(); j += b' ' * (-len(j) % 4)
     open(f'{OUT}/room.bin', 'wb').write(zlib.compress(np.uint32([0x48545248, len(j)]).tobytes() + j + b''.join(blob), 9)); tot = sum(os.path.getsize(f'{OUT}/{f}') for f in os.listdir(OUT))

@@ -12,7 +12,7 @@ const rnd = (() => { let s = 7; return () => (s = Math.imul(s ^ (s >>> 15), 0x2c
 
 export class Air {
   constructor({ maps, quality, head }) {
-    this.group = new THREE.Group(); this.u = { uTime: v(0), uDusk: v(1), uFire: v(1), uLamps: v(1), uEye: v(new THREE.Vector3()), uLines: v(900), shineS: v(null), shineF: v(null) }; this.own = [];
+    this.group = new THREE.Group(); this.u = { uTime: v(0), uDusk: v(1), uFire: v(1), uLamps: v(1), uEye: v(new THREE.Vector3()), uLines: v(900), shine: v(null) }; this.own = [];
     const keep = (x) => { this.own.push(x); return x; };
     // the wood outside, a picture on a wall eight metres off
     const far = keep(new THREE.ShaderMaterial({ uniforms: { map: v(maps.outside), uDusk: this.u.uDusk }, vertexShader: QUAD, fragmentShader: 'uniform sampler2D map; uniform float uDusk; varying vec2 vUv; void main() { vec3 c = texture2D(map, vec2(vUv.x, 1. - vUv.y)).rgb; gl_FragColor = vec4(c * uDusk, 1.); }', toneMapped: false, side: THREE.DoubleSide }));
@@ -31,19 +31,24 @@ export class Air {
     this.panes = WINDOWS.map((w) => {
       const g = keep(new THREE.PlaneGeometry(w.w - .1, w.h - .1)); g.rotateY(w.turn); g.translate(...w.at);
       const m = new THREE.Mesh(g, this.pane ||= keep(new THREE.ShaderMaterial({ uniforms: this.u, ...light, side: THREE.DoubleSide, vertexShader: 'varying vec3 vP, vN; void main() { vP = position; vN = normal; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }',
-        fragmentShader: `varying vec3 vP, vN; uniform vec3 uEye; uniform samplerCube shineS, shineF; uniform float uFire, uLamps;
+        fragmentShader: `varying vec3 vP, vN; uniform vec3 uEye; uniform samplerCube shine; uniform float uFire, uLamps;
           void main() { vec3 V = normalize(uEye - vP), n = normalize(vN); float c = max(0., dot(n, V)); if (c <= 0.) discard; vec3 r = reflect(-V, n);
             // old glass is never quite flat
             r = normalize(r + vec3(sin(vP.y * 7. + vP.x * 3.), sin(vP.x * 5. + vP.y * 2. + vP.z * 5.), 0.) * .006);
-            vec3 t = (mix(vec3(-5., 0., -4.2), vec3(2., 2.9, 2.4), step(0., r)) - vP) / (r + 1e-5), way = vP + r * max(.05, min(t.x, min(t.y, t.z))) - vec3(-1.7, 1.25, -1.1); float f = .04 + .96 * pow(1. - c, 5.); f = 2. * f / (1. + f);
-            gl_FragColor = vec4((textureLod(shineS, way, .5).rgb * uLamps + textureLod(shineF, way, .5).rgb * uFire) * f, f); }` }))); m.renderOrder = 3; this.group.add(m); return m;
+            vec3 t = (mix(vec3(-5., 0., -4.2), vec3(2., 2.9, 2.4), step(0., r)) - vP) / (r + 1e-5), way = vP + r * max(.05, min(t.x, min(t.y, t.z))) - vec3(-1.7, 1.25, -1.1); float f = .04 + .96 * pow(1. - c, 5.); f = 2. * f / (1. + f); vec4 g = textureLod(shine, way, .5);
+            gl_FragColor = vec4((g.rgb * uLamps + vec3(1., .43, .125) * 1.89 * g.a * uFire) * f, f); }` }))); m.renderOrder = 3; this.group.add(m); return m;
     });
     // steam over a cup: a thin sheet that always faces the eye, torn by rising noise
     this.steam = (head.steam || []).map(([x, y, z], i) => {
       const m = new THREE.Mesh(this.sheet ||= keep(new THREE.PlaneGeometry(.13, .24).translate(0, .12, 0)), keep(new THREE.ShaderMaterial({ uniforms: { uTime: this.u.uTime, uAt: v(i * 7.3) }, ...light, vertexShader: QUAD, fragmentShader: `varying vec2 vUv; uniform float uTime, uAt;
         float h(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.547); } float n(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f); return mix(mix(h(i), h(i + vec2(1., 0.)), f.x), mix(h(i + vec2(0., 1.)), h(i + 1.), f.x), f.y); }
-        void main() { float t = uTime * .55 + uAt; vec2 p = vUv; p.x += (n(vec2(p.y * 2.4 - t, uAt)) - .5) * .5 * p.y; float w = mix(.16, .42, p.y), a = smoothstep(w, 0., abs(p.x - .5)); float k = n(vec2(p.x * 5., p.y * 3.2 - t * 1.3)) * .6 + n(vec2(p.x * 11., p.y * 6. - t * 2.1)) * .4;
-          a *= smoothstep(.38, .75, k) * smoothstep(0., .12, p.y) * smoothstep(1., .35, p.y) * .10; gl_FragColor = vec4(vec3(.62, .46, .32) * a, a); }` })));
+        float f(vec2 p) { return n(p) * .55 + n(p * 2.1 + 3.7) * .29 + n(p * 4.3 + 9.1) * .16; }
+        void main() {
+          // thin threads that rise, waver and part, not a cloud: where a slow field crosses its middle
+          float t = uTime * .5 + uAt; vec2 p = vUv; float s = p.y; p.x += (f(vec2(s * 1.7 - t * .7, uAt)) - .5) * (.12 + .62 * s) + (n(vec2(s * 5. - t * 1.9, uAt + 4.)) - .5) * .10 * s;
+          float w = mix(.13, .36, s), body = smoothstep(w, 0., abs(p.x - .5)); vec2 q = vec2(p.x * 3.4, s * 1.5 - t * .8); q += (vec2(f(q * 1.3 + 7.), f(q * 1.3 + 31.)) - .5) * .9;
+          float thread = pow(1. - min(1., abs(f(q) - .5) * 5.), 3.), veil = f(q * 1.8 + 13.); float a = body * (thread * .055 + smoothstep(.42, .8, veil) * .035) * smoothstep(0., .10, s) * pow(1. - s, 1.3);
+          gl_FragColor = vec4(vec3(.50, .40, .30) * a, a * .6); }` })));
       m.position.set(x, z, -y); m.renderOrder = 8; this.group.add(m); return m;
     });
     // what the fire looks like to the probe: the mouth of the hearth, glowing
@@ -55,7 +60,7 @@ export class Air {
   dusk = .74;
 
   update(dt, eye, room) {
-    this.u.uTime.value += dt; this.u.uEye.value.copy(eye); this.u.uFire.value = room.u.uFire.value; this.u.uLamps.value = room.u.uLamps.value; this.u.shineS.value = room.u.shineS.value; this.u.shineF.value = room.u.shineF.value; this.u.uLines.value = room.post.h || 900;
+    this.u.uTime.value += dt; this.u.uEye.value.copy(eye); this.u.uFire.value = room.u.uFire.value; this.u.uLamps.value = room.u.uLamps.value; this.u.shine.value = room.u.shine.value; this.u.uLines.value = room.post.h || 900;
     for (const s of this.steam) s.rotation.y = Math.atan2(eye.x - s.position.x, eye.z - s.position.z);
   }
   dispose() { for (const x of this.own) x.dispose(); this.group.removeFromParent(); }

@@ -23,6 +23,7 @@ const pbrUrls = (id, res = '2k') => ({
   rough: `${PH}/Textures/jpg/${res}/${id}/${id}_rough_${res}.jpg`,
 });
 import { asset, METALS, TABLES } from './materials.js';
+import { CURVE, EXPOSURE } from './hearth/film.js';
 
 const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
 
@@ -2079,18 +2080,19 @@ export class Turntable {
   // own (its lens and its light are wider than the deck's), and laid under the deck here with its depth, so that a lamp can stand before the
   // plinth and the plinth before the fire. Its photo stands in until it has arrived, and for whoever it does not reach.
   buildBackdrop() {
-    const u = this.backU = { tRoom: { value: null }, tBloom: { value: null }, tDepth: { value: null }, uShow: { value: 0 }, uVeil: { value: new THREE.Vector3() }, uSide: { value: 1 }, uExposure: { value: 2.6 }, uTint: { value: new THREE.Vector4() } };
+    const u = this.backU = { tRoom: { value: null }, tBloom: { value: null }, tDepth: { value: null }, uShow: { value: 0 }, uVeil: { value: new THREE.Vector3() }, uSide: { value: 1 }, uExposure: { value: EXPOSURE }, uTint: { value: new THREE.Vector4() } };
     this.backdrop = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({
       uniforms: u, depthFunc: THREE.AlwaysDepth, blending: THREE.NoBlending,
       vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0., 1.); }',
-      fragmentShader: `uniform sampler2D tRoom, tBloom, tDepth; uniform float uShow, uSide, uExposure; uniform vec3 uVeil; uniform vec4 uTint; varying vec2 vUv;
+      fragmentShader: `uniform sampler2D tRoom, tBloom, tDepth; uniform float uShow, uSide, uExposure; uniform vec3 uVeil; uniform vec4 uTint; varying vec2 vUv; ${CURVE}
         void main() {
-          vec3 c = mix(texture2D(tRoom, vUv).rgb, texture2D(tBloom, vUv).rgb, .055) * uExposure;
+          vec2 px = 1. / vec2(textureSize(tRoom, 0)); vec3 here = texture2D(tRoom, vUv).rgb, by = texture2D(tRoom, vUv + vec2(px.x, 0.)).rgb + texture2D(tRoom, vUv - vec2(px.x, 0.)).rgb + texture2D(tRoom, vUv + vec2(0., px.y)).rgb + texture2D(tRoom, vUv - vec2(0., px.y)).rgb;
+          here = here * clamp(1. + .32 * (1. - by * .25 / max(here, vec3(1e-4))), .7, 1.35);               // what the smoothing took from the grain of the wood
+          vec3 c = mix(here, texture2D(tBloom, vUv).rgb, .055) * uExposure;
           // balanced for a room lit by lamps and fire, as a camera is: not all the way, it is still evening
-          c *= vec3(.95, 1., 1.17); c = mix(vec3(dot(c, vec3(.2126, .7152, .0722))), c, .90);
-          vec2 q = vUv - .5; c *= 1. - .34 * smoothstep(.25, .95, dot(q, q) * 2.);
-          gl_FragColor = vec4(max(c, vec3(0.)), 1.);
-          #include <tonemapping_fragment>
+          c *= vec3(.95, 1., 1.17); c = mix(vec3(dot(c, vec3(.2126, .7152, .0722))), c, .95);
+          vec2 q = vUv - .5; c *= 1. - .25 * clamp((dot(q, q) * 2. - .2) / .8, 0., 1.);
+          gl_FragColor = vec4(film(max(c, vec3(0.))), 1.);
           // the veil the words lie on up close, which for a photo lies behind the canvas (see .room-veil)
           float x = uSide > 0. ? vUv.x : 1. - vUv.x, v = x < .36 ? mix(.72, .40, x / .36) : x < .7 ? mix(.40, .08, (x - .36) / .34) : mix(.08, 0., (x - .7) / .3);
           v = max(v * uVeil.x, clamp(1. - vUv.y / .6, 0., 1.) * uVeil.y);
@@ -3764,7 +3766,7 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
           this.camera.fov += (wide - this.camera.fov) * back; cx += (W / 2 - cx) * back; cy += (H / 2 - cy) * back;
         }
         const turn = o.yaw * k, tilt = Math.max(-1.1, Math.min(.95, o.pitch * k)), free = smooth(Math.min(1, Math.hypot(turn, tilt) / .8));
-        cx += (W / 2 - cx) * free; cy += (H / 2 - cy) * free;
+        this.looking = Math.max(free, back); cx += (W / 2 - cx) * free; cy += (H / 2 - cy) * free;
         const lift = Math.max(-1.35, Math.min(1.35, Math.asin(to.y) + tilt)), way = Math.atan2(to.x, to.z) + turn;
         target.set(Math.sin(way) * Math.cos(lift), Math.sin(lift), Math.cos(way) * Math.cos(lift)).multiplyScalar(far).add(p); near = Math.min(near, 14);
       }
@@ -3927,7 +3929,8 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
     if (this.live && this.liveIn) {
       const L = this.live, d = cam.position.distanceTo(this.stood ||= new THREE.Vector3(0, 3, 0)), up1 = 1 - smooth(Math.max(0, Math.min(1, (this.away - .15) / .75)));
       L.setSize(this.sceneRT.width, this.sceneRT.height); L.update(this.liveLate || 0, cam); this.liveLate = 0;
-      L.render(cam, { at: d, blur: this.T.ao || up1 > .5 ? .0016 + (this.softness ?? .02) * up1 : 0 });
+      // in focus: the deck; the room, when one looks about in it or stands back to see it
+      L.render(cam, { at: d + ((this.looking || 0) * (430 - d)), blur: (.0034 + (this.softness ?? .036) * up1) * (1 - .55 * (this.looking || 0)) });
       const u = this.backU; u.tRoom.value = L.post.picture; u.tBloom.value = L.post.bloom; u.tDepth.value = L.post.depth;
     }
     r.setRenderTarget(this.sceneRT); r.render(this.scene, cam);
