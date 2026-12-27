@@ -1,0 +1,173 @@
+"""Turns the baked room into what the page loads: python pack.py DIR ASSETS [scale]
+
+ASSETS/room.bin      a JSON head and the meshes (quantized, meshopt), the coarse light grid and the lightmaps' base
+ASSETS/*.webp        the materials' pictures, and the lightmaps' detail
+
+A lightmap has to hold a fire and the far end of a dark ceiling. Its light is the product of a small half-float picture and a full-size
+8-bit one that says how much each spot differs from it: sqrt(light / base / 4). Smooth walls then lie flat in the 8 bits and show no steps.
+"""
+import json, os, re, sys, zlib
+import numpy as np
+from PIL import Image
+import meshoptimizer as mo
+
+SRC, OUT = sys.argv[1], sys.argv[2]; SCALE = float(sys.argv[3]) if len(sys.argv) > 3 else 1.
+info = json.load(open(f'{SRC}/info.json')); looks = json.load(open(f'{SRC}/looks.json')); os.makedirs(OUT, exist_ok=True)
+for f in os.listdir(OUT):
+    if f.endswith(('.webp', '.bin')) and f != 'outside.webp': os.remove(f'{OUT}/{f}')                      # (the wood outside comes from outside.py)
+head = dict(meshes=[], materials=[], maps={}, grid=info['grid']); blob = []; pos = 0
+
+
+def put(b):
+    global pos
+    pad = -len(b) % 4; blob.append(b + b'\0' * pad); at = pos; pos += len(b) + pad; return [at, len(b)]
+
+
+# ---------- pictures ----------
+SIZE = {'floor': 2048, 'stone': 2048, 'plaster': 1024, 'beam': 1024, 'boards': 1024, 'trim': 512, 'slab': 1024, 'firebrick': 512, 'iron': 512, 'brass': 512, 'B0714QGC72': 2048, 'B071W5V75T': 1024, 'B0735VV7XT': 2048, 'B07HSG8DPR': 1024}
+FINE = {'B0735VV7XT': 1024, 'floor': 2048}                                                                    # relief smaller than the colour
+srgb = lambda x: np.where(x <= .0031308, x * 12.92, 1.055 * np.clip(x, 0, 1) ** (1 / 2.4) - .055)
+linear = lambda x: np.where(x <= .04045, x / 12.92, ((x + .055) / 1.055) ** 2.4)
+made = {}
+
+def load(p, size, mode='RGB'):
+    im = Image.open(p)
+    if im.mode in ('I;16', 'I'): im = Image.fromarray((np.asarray(im).astype(np.float32) / 257).astype(np.uint8))
+    im = im.convert(mode); w, h = im.size; k = size / max(w, h)
+    return im if k >= 1 else im.resize((max(4, round(w * k)), max(4, round(h * k))), Image.LANCZOS)
+
+def save(name, im, q):
+    im.save(f'{OUT}/{name}.webp', quality=q, method=6, exact=True, use_sharp_yuv=True) if im.mode == 'RGB' else im.save(f'{OUT}/{name}.webp', quality=q, method=6, exact=True, alpha_quality=80); return name
+
+def picture(m, base, size, size_of=''):
+    """The material's pictures: colour (its tint in it), and relief x, relief y, roughness in one."""
+    key = json.dumps([m['color'], m['tint'], m['alpha'], m['normal'], m['rough'], m['metal'], size])
+    if key in made: return made[key]
+    r = {}
+    if isinstance(m['color'], str):
+        im = load(m['color'], size, 'RGBA' if m['alpha'] and m['alpha'][0] == m['color'] else 'RGB')
+        if m['alpha'] and im.mode == 'RGB': im.putalpha(load(m['alpha'][0], size).getchannel(m['alpha'][1] if m['alpha'][1] in ('R', 'G', 'B') else 'R').resize(im.size, Image.LANCZOS))
+        if m['tint']:
+            a = np.asarray(im).astype(np.float32) / 255; a[..., :3] = srgb(linear(a[..., :3]) * np.array(m['tint'], np.float32)); im = Image.fromarray((np.clip(a, 0, 1) * 255 + .5).astype(np.uint8), im.mode)
+        r['map'] = save(base, im, 84)
+    if m['normal'] or isinstance(m['rough'], list):
+        ref = load(m['normal'] or m['rough'][0], min(size, FINE.get(size_of, size))); n = np.asarray(ref).astype(np.float32) / 255
+        if not m['normal']: n = np.stack([np.full(n.shape[:2], .5)] * 2 + [n[..., 0]], -1)
+        if isinstance(m['rough'], list): g = load(m['rough'][0], size).resize(ref.size, Image.LANCZOS); rough = np.asarray(g)[..., 'RGB'.index(m['rough'][1])].astype(np.float32) / 255
+        else: rough = np.full(n.shape[:2], m['rough'])
+        r['relief'] = save(base + '-n', Image.fromarray((np.clip(np.stack([n[..., 0], n[..., 1], rough], -1), 0, 1) * 255 + .5).astype(np.uint8)), 86)
+    if isinstance(m['metal'], list):
+        g = np.asarray(load(m['metal'][0], 512))[..., 'RGB'.index(m['metal'][1])]
+        if g.std() < 3: r['metal'] = round(float(g.mean()) / 255, 3)
+        else: r['metalMap'] = save(base + '-m', Image.fromarray(g).convert('RGB'), 70)
+    made[key] = r; return r
+
+
+names = {}
+def material(name, small, parts):
+    """Index of a material in the head; copies made by importing a model twice are one."""
+    m = looks[name]; base = re.sub(r'(\.\d{3})+$', '', name); size = SIZE.get(base) or next((v for k, v in SIZE.items() if k in ' '.join(parts)), None) or (512 if small else 1024)
+    clean = re.sub(r'[^a-z0-9]+', '-', (base if small and len(parts) != 1 or 'light' in base else parts[0].split('.')[0] if len(parts) == 1 and not base.islower() else base).lower()).strip('-')
+    shade = any('.shade' in p for p in parts); key = json.dumps([m, shade])
+    if key in names: return names[key]
+    if any(x['name'] == clean for x in head['materials']): clean += f'-{len(head["materials"])}'
+    d = dict(name=clean, **picture(m, clean, size, next((k for k in FINE if k in clean or k.lower() in clean), '')))
+    if 'map' not in d: d['color'] = [round(x, 4) for x in m['color']]
+    if 'relief' not in d: d['rough'] = round(m['rough'], 3) if not isinstance(m['rough'], list) else .6
+    if 'metal' not in d and not isinstance(m['metal'], list) and m['metal']: d['metal'] = round(m['metal'], 3)
+    for k in ('alpha', 'two', 'coat', 'sheen', 'transmission', 'emit', 'emit_strength', 'glow'):
+        if m.get(k): d[k] = m[k]
+    if m['bump'] != 1: d['bump'] = round(m['bump'], 2)
+    if shade: d['shade'] = 1
+    head['materials'].append(d); names[key] = len(head['materials']) - 1; return names[key]
+
+
+# ---------- meshes ----------
+def octa(n):
+    n = n / (np.abs(n).sum(1, keepdims=True) + 1e-9); f = n[:, 2] < 0; a = n[:, :2].copy(); a[f] = (1 - np.abs(n[f][:, [1, 0]])) * np.where(n[f][:, :2] >= 0, 1, -1); return np.round((a * .5 + .5) * 65535).astype(np.uint16)
+
+def rgbm(c):
+    """Light in four bytes: square roots, and a shared scale up to 16."""
+    c = np.clip(c, 0, 16); m = np.ceil(np.sqrt(np.clip(c.max(1), 1e-5, 16) / 16) * 255) / 255; return np.concatenate([np.round(np.sqrt(np.clip(c / (m[:, None] ** 2 * 16), 0, 1)) * 255), m[:, None] * 255], 1).astype(np.uint8)
+
+LO = np.array([-5.5, -.2, -4.8]); SPAN = 8.2                                                                # of the page's metres: x, up, toward the viewer
+def mesh(name, g, light=None):
+    co = np.stack([g['co'][:, 0], g['co'][:, 2], -g['co'][:, 1]], 1); nr = np.stack([g['nr'][:, 0], g['nr'][:, 2], -g['nr'][:, 1]], 1)
+    e = np.cross(co[1::3] - co[0::3], co[2::3] - co[0::3]); good = np.linalg.norm(e, axis=1) > 1e-10
+    if 'hidden' in g: good &= ~g['hidden']
+    mats = g['mats']; remap = np.array([-1] * len(mats))
+    part = info[name + '_parts']
+    for i, m in enumerate(mats):
+        f = (g['mat'] == i) & good
+        if f.any(): remap[i] = material(str(m), name == 'V', [part[k] for k in np.unique(g['part'][f])])
+    which = remap[g['mat']]
+    for k in sorted(set(which[good].tolist())):
+        c = np.repeat((which == k) & good, 3); P = np.round((co[c] - LO) / SPAN * 65535); assert P.min() >= 0 and P.max() <= 65535, (name, k, P.min(0), P.max(0))
+        uv = g['uv'][c].astype(np.float64); uv[:, 1] = 1 - uv[:, 1]; shift = np.floor(uv.min(0)); uv -= shift; span = max(1e-6, uv.max()); q = np.round(uv / span * 65535).astype(np.uint16)
+        cols = [P.astype(np.uint16), np.zeros((len(P), 1), np.uint16), octa(nr[c]), q]
+        if light is None: cols.append(np.round(np.clip(np.stack([g['lm'][c][:, 0], 1 - g['lm'][c][:, 1]], 1), 0, 1) * 65535).astype(np.uint16))
+        else: cols += [np.ascontiguousarray(x[c]).view(np.uint16) for x in light]
+        v = np.ascontiguousarray(np.concatenate(cols, 1)); u, inv = np.unique(v, axis=0, return_inverse=True); idx = inv.reshape(-1).astype(np.uint32)
+        idx = mo.optimize_vertex_cache(idx, len(idx), len(u)) if False else idx
+        tri = np.zeros_like(idx); mo.optimize_vertex_cache(tri, idx, len(idx), len(u)); out = np.zeros_like(u); n = mo.optimize_vertex_fetch(out, tri, u, len(tri), len(u), u.shape[1] * 2); out = np.ascontiguousarray(out[:n])
+        d = dict(kind=name, material=k, count=int(n), stride=u.shape[1] * 2, indices=len(tri), uv=round(float(span), 5), v=put(mo.encode_vertex_buffer(out, n, u.shape[1] * 2)), i=put(mo.encode_index_buffer(tri, len(tri), n)))
+        p = out[:, :3] / 65535 * SPAN + LO; d['box'] = [np.round(p.min(0), 3).tolist(), np.round(p.max(0), 3).tolist()]; head['meshes'].append(d)
+    print(name, 'triangles', int(good.sum()), 'of', len(good))
+
+
+# ---------- light ----------
+def shrink(a, w, h):
+    from cv2 import resize, INTER_AREA
+    return resize(a.astype(np.float32), (w, h), interpolation=INTER_AREA)
+
+def grow(a, w, h):
+    from cv2 import resize, INTER_LINEAR
+    return resize(a, (w, h), interpolation=INTER_LINEAR)
+
+def lightmap(name, a, small=8):
+    """a: rows from the bottom up, as Blender keeps them; the page's pictures start at the top."""
+    from cv2 import dilate
+    a = a[::-1].astype(np.float32); Hh, W = a.shape[:2]; w, h = W // small, Hh // small; base = shrink(a, w, h); peak = shrink(dilate(a, np.ones((small, small))), w, h)
+    base = np.maximum(np.maximum(base, dilate(peak, np.ones((3, 3))) / 3.6), 1e-4); r = np.sqrt(np.clip(a / grow(base, W, Hh) / 4, 0, 1)); Image.fromarray((r * 255 + .5).astype(np.uint8)).save(f'{OUT}/{name}.webp', quality=90, method=6, use_sharp_yuv=True)
+    half = np.ascontiguousarray(np.concatenate([base, np.ones((h, w, 1), np.float32)], 2).astype(np.float16)); head['maps'][name] = dict(w=w, h=h, base=put(zlib.compress(half.tobytes(), 9)))
+
+def maps():
+    for k in 'AB':
+        F = [f'{SRC}/F{i}_{k}_clean.npy' for i in range(3)]
+        if os.path.exists(f'{SRC}/S_{k}_clean.npy'): lightmap(f'light-{k.lower()}', np.load(f'{SRC}/S_{k}_clean.npy'))
+        if all(map(os.path.exists, F)):
+            f = [np.load(x).astype(np.float32) for x in F]; lightmap(f'fire-{k.lower()}', sum(f))
+            lum = np.stack([x @ np.array([.2126, .7152, .0722], np.float32) for x in f], -1)[::-1]; Hh, W = lum.shape[:2]; lum = shrink(lum, W // 4, Hh // 4) + 1e-5; v = lum / lum.sum(2, keepdims=True)
+            Image.fromarray((np.clip(v, 0, 1) * 255 + .5).astype(np.uint8)).save(f'{OUT}/sway-{k.lower()}.webp', quality=88, method=6, use_sharp_yuv=True)
+
+def corner_light(g):
+    """The light on each corner of the small things, evened out over the corners that share a point and a normal."""
+    key = np.concatenate([g['vi'][:, None].astype(np.int64), np.round(g['nr'] * 20).astype(np.int64)], 1); _, inv = np.unique(key, axis=0, return_inverse=True); inv = inv.reshape(-1); n = np.bincount(inv)
+    even = lambda a: np.stack([np.bincount(inv, a[:, i]) / n for i in range(3)], 1)[inv]
+    get = lambda w: even(np.minimum(np.nan_to_num(np.load(f'{SRC}/{w}_V.npy').astype(np.float64)), 30)) if os.path.exists(f'{SRC}/{w}_V.npy') else np.zeros_like(g['co'], np.float64)
+    S = get('S'); F = [get(f'F{i}') for i in range(3)]
+    if 'glow' in g: S = S + g['glow'] * 1.8
+    f = sum(F); lum = np.stack([x @ np.array([.2126, .7152, .0722]) for x in F], 1) + 1e-5; v = np.round(lum / lum.sum(1, keepdims=True) * 255); return [rgbm(S), rgbm(f), np.concatenate([v, np.zeros((len(v), 1))], 1).astype(np.uint8)]
+
+def grid():
+    """Where the light comes from, all over the room: for each cell the first-order part of its light over the even part, for lamps and fire."""
+    from scipy.ndimage import distance_transform_edt, gaussian_filter
+    nx, ny, nz = info['grid']; res = []
+    for w in ('S', 'F'):
+        f = [f'{SRC}/S_G.npy'] if w == 'S' else [f'{SRC}/F{i}_G.npy' for i in range(3)]
+        if not all(map(os.path.exists, f)): res.append(np.full((nz, ny, nx, 4), 128, np.uint8)); continue
+        a = sum(np.load(x).astype(np.float32)[..., :3] for x in f) @ np.array([.2126, .7152, .0722], np.float32); e = a.reshape(-1)[:nx * ny * nz * 6].reshape(nx, ny, nz, 6)          # +x -x +y -y +z -z
+        ok = (e > 1e-5).sum(-1) >= 4; ix = distance_transform_edt(~ok, return_distances=False, return_indices=True); e = e[tuple(ix)]; mean = e.mean(-1) + 1e-6
+        d = np.stack([(e[..., 0] - e[..., 1]) / 2, (e[..., 4] - e[..., 5]) / 2, -(e[..., 2] - e[..., 3]) / 2], -1) / mean[..., None]                                                    # the page's axes
+        d = np.stack([gaussian_filter(d[..., i], .6) for i in range(3)], -1); q = np.round(np.clip(d / 3, -1, 1) * 127 + 128).astype(np.uint8); res.append(np.concatenate([q, np.full((*q.shape[:3], 1), 255, np.uint8)], -1).transpose(2, 1, 0, 3))
+    head['gridData'] = [put(zlib.compress(np.ascontiguousarray(x).tobytes(), 9)) for x in res]
+
+
+if __name__ == '__main__':
+    for k in 'AB': mesh(k, np.load(f'{SRC}/geo_{k}.npz'))
+    g = dict(np.load(f'{SRC}/geo_V.npz')); mesh('V', g, corner_light(g)); maps(); grid(); head.update(lo=LO.tolist(), span=SPAN)
+    for k in ('lamps', 'candles', 'steam'): head[k] = info.get(k, [])
+    j = json.dumps(head, separators=(',', ':')).encode(); j += b' ' * (-len(j) % 4)
+    open(f'{OUT}/room.bin', 'wb').write(np.uint32([0x48545248, len(j)]).tobytes() + j + b''.join(blob)); tot = sum(os.path.getsize(f'{OUT}/{f}') for f in os.listdir(OUT))
+    print('materials', len(head['materials']), 'draws', len(head['meshes']), 'room.bin', round((pos + len(j)) / 1e6, 2), 'MB, all', round(tot / 1e6, 2), 'MB')
+    for f in sorted(os.listdir(OUT), key=lambda f: -os.path.getsize(f'{OUT}/{f}'))[:14]: print('  ', f, round(os.path.getsize(f'{OUT}/{f}') / 1e3), 'kB')
