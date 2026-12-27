@@ -58,6 +58,12 @@ Warm and quiet: cream paper and warm ink (or the same roles inverted for dark ro
 - The deck's shade on the console is baked in (`shaded` on the seat); the table adds only its gloss. Move the deck and it must be baked anew.
 - Light is stored twice, lamps and fire, and the fire's in three shares (left, middle, right of the grate). `Fire.light` says how strong each burns; that is all the page needs to make the shadows sway. Never add a point light for it.
 - Large things keep their light in lightmaps, small ones in the corners of their triangles. A small thing that looks flat or blotchy needs more corners (`fine()`), not a lightmap.
+- The picture to match is a path-traced one from the same seat, with the same light and the same film. Levels are set there (`tools/hearth/view.py`), never by eye in the shader: if the page looks darker than the path tracer, something is lost on the way, not too weak at its source.
+- Relief is lit by where the light comes from: a second set of maps (`from-*`, `glare-*`) keeps its direction for every spot. A stone wall under one soft average light is a photo of a stone wall glued on.
+- Where things touch there is shade (`lens.js`, GTAO), on top of what the lightmaps know: they are too coarse for the last centimetre. The console's top is a real mirror, dulled by the wood's own roughness and by how far a thing stands over it.
+- `film.js` holds the exposure and the curve for the room, and its inverse for flames, which are drawn as they should look. Colour is chosen before the light is traced (`colours.py`): woods reflect 5 to 25 %, no wood is as orange as a scan of it.
+- Edges are smoothed over time (`Post.gather`), so everything in the room moves by less than a pixel from frame to frame; whatever must not smear (flames, snow) is drawn after the solid things and is soft by itself.
+- The lens is a thin one: sharp at the deck, softer with distance, and sharp at the fire when one looks about the room.
 - To change it: edit `tools/hearth/room.py`, then `room.py`, `bake.py prep | light | clean`, `pack.py` (each says how in its first lines). `pack.py` writes the new version into `room.js`, which is what makes browsers fetch it.
 
 ## Details

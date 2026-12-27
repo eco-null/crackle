@@ -41,7 +41,9 @@ def glow(on=1.):
         if o.type != 'MESH' or not o.get('shade'): continue
         m = o.data.materials[0].copy(); o.data.materials[0] = m; nt = m.node_tree; b = next(n for n in nt.nodes if n.type == 'BSDF_PRINCIPLED')
         a = nt.nodes.new('ShaderNodeAttribute'); a.attribute_name = 'glow'; x = nt.nodes.new('ShaderNodeMix'); x.data_type = 'RGBA'; x.blend_type = 'MULTIPLY'; x.inputs[0].default_value = 1
-        nt.links.new(b.inputs['Base Color'].links[0].from_socket, x.inputs[6]); nt.links.new(a.outputs['Color'], x.inputs[7]); nt.links.new(x.outputs[2], b.inputs['Emission Color']); b.inputs['Emission Strength'].default_value = on
+        s = b.inputs['Base Color']; x.inputs[6].default_value = s.default_value
+        if s.is_linked: nt.links.new(s.links[0].from_socket, x.inputs[6])
+        nt.links.new(a.outputs['Color'], x.inputs[7]); nt.links.new(x.outputs[2], b.inputs['Emission Color']); b.inputs['Emission Strength'].default_value = on
 
 
 if __name__ == '__main__':

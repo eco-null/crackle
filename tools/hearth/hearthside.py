@@ -285,8 +285,10 @@ FIRE_POSE = [((-0.044, 0.1083, 0.1408), (0.9188, -0.3944, -0.0004, 0.0156)),
              ((0.0483, -0.072, 0.259), (0.8976, 0.3348, 0.1004, -0.2686)),
              ((0.1273, 0.0201, 0.209), (0.5036, -0.798, 0.1817, 0.2766))]
 FIRE_END = (Log('round', .029, .15, 58, bend=.004), ((.148, -.216, .0335), (.957, .19, .03, .215)))
+FIRE_END2 = (Log('round', .027, .125, 61, bend=.003), ((-.205, -.158, .0275), (.9285, .06, -.045, -.364)))
+def fire_ends(): return [FIRE_END, FIRE_END2]                 # burnt through, fallen off and half sunk in the ash
 def fire_shapes(): return [Log(k, R, L, sd, bend=.010, twist=.12) for k, R, L, sd in FIRE_LOGS]
-A = 2048; ROW, LINE, STRIP, CAP = 340, 332, 1504, 252          # the logs' picture: six rows, each a log's skin and its two ends
+A = 2048                                                         # the logs' picture: the skin of each and its two ends, all to one scale
 
 
 def alligator(U, S, P, seed, size=(.021, .0135), px=None):
@@ -307,64 +309,70 @@ def alligator(U, S, P, seed, size=(.021, .0135), px=None):
     return np.clip(d, 0, None), rng.random((nr, m))[i, cell % m], ds, du
 
 
-def log_picture(lg, pose, others, seed, bark=0., raw=0.):
+def log_picture(lg, pose, others, seed, px, bark=0., raw=(0., 0.), dust=1., crust=0., low=.105):
     """Relief, colour, roughness and glow of one burning log's skin; every point knows where it lies in the pile. bark: how much bark is left;
-    raw: how far the ends are still wood."""
-    sec = lg.sec; h, w = LINE, STRIP; P, L = sec.P, lg.L; pv, pu = P / h, L / w
-    j = np.round((np.arange(h) + .5) * sec.N / h).astype(int) % sec.N; x = ((np.arange(w) + .5) / w - .5) * L; X, Nn = lg.at(j, x)
-    R = np.array(Quaternion(pose[1]).to_matrix()); X = X @ R.T + np.array(pose[0]); Nn = Nn @ R.T; up, z = Nn[..., 2], X[..., 2]
-    S, U = np.meshgrid((np.arange(h) + .5) * pv, x, indexing='ij'); nz = lambda a, b, k, o=1: noise(h, w, a / pv, b / pu, seed * 50 + k, o)
-    t = cKDTree(others); gap = np.minimum(t.query(X[::3, ::3], workers=2)[0], .2); gap = ndi.zoom(gap, (h / gap.shape[0], w / gap.shape[1]), order=1)[:h, :w]
-    end = np.minimum(U + L / 2, L / 2 - U)                                                        # metres to the nearer end
-    hot = .95 * np.exp(-np.clip(z - .105, 0, 1) / .045) * smooth(-.30, .75, -up) + .85 * np.exp(-gap / .013) * smooth(-1., .5, -up + .45)
-    hot = hot * smooth(.0, .09, end + .02 * nz(.05, .05, 1)) + .20 * nz(.035, .06, 2, 3) - .05
-    burn = np.clip(smooth(.02, .14 * raw + .03, end + .03 * nz(.04, .05, 3, 3)) * (1 - .25 * smooth(.2, 1, up)) + .5 * smooth(.1, .5, hot), 0, 1) if raw else np.ones((h, w))
-    wood = sec.tag[j][:, None] > 0
-    # relief
-    d, blk, ds, du = alligator(U, S, P, seed); wide = .0005 + .0011 * smooth(-1.2, 1.6, nz(.03, .05, 4, 2)) + .0008 * smooth(.2, .9, hot); crack = 1 - smooth(wide * .35, wide * 1.7, d)
-    d2, blk2, _, _ = alligator(U, S, P, seed + 7, (.0085, .0058)); crack2 = (1 - smooth(.0002, .0009, d2)) * smooth(-.2, .8, nz(.02, .03, 5, 2))
-    grain = nz(.0011, .020, 6, 2); lump = nz(.012, .012, 7, 3)
-    char = .0026 * np.sqrt(np.clip(d / .0055, 0, 1)) + .0022 * (blk - .5) - .0032 * crack - .0008 * crack2 + .00016 * grain + .0003 * lump - .0028 * (blk > .95)
-    fib = nz(.0016, .07, 8, 3); split = -.0016 * smooth(1.3, 2.2, nz(.004, .10, 9, 2)); woodH = .00055 * fib + split
-    bk = picture(tex('pine_bark', 'diff', '2k')); bh = picture(tex('pine_bark', 'disp', '2k'), colour=False); rng = np.random.default_rng(seed)
-    o = rng.random(2) * 2048; by, bx = S / .5 * 2048 + o[0], U / .5 * 2048 + o[1]; bkc, bkh = sample(bk, bx, by), sample(bh, bx, by); bkh = (bkh - bkh.mean()) / (bkh.std() + 1e-6)
-    hasb = smooth(-.05, .05, bark - .5 + .42 * nz(.035, .06, 10, 4) - .45 * np.clip(hot, 0, 1)) * (~wood) if bark else np.zeros((h, w))
-    barkH = .0032 + .0011 * bkh; big = .0026 * nz(.06, .11, 11, 2)
-    H = mix(woodH, char, burn); H = mix(H, mix(barkH, .0024 + .0012 * bkh + .35 * char, burn), hasb) + big
-    # colour
-    sheen = smooth(.0015, .006, d) * smooth(-.5, 1.2, nz(.02, .03, 12, 2)); C = mix((.016, .0145, .0135), (.045, .042, .040), sheen) * (1 + .20 * grain[..., None]); C = C * (1 - .75 * crack)[..., None]
-    wd = mix((.19, .112, .060), (.095, .052, .028), smooth(-1, 1.4, .8 * fib + .6 * nz(.02, .09, 13, 2))) * (1 - .55 * smooth(.6, 0, split / -.0016 + .999))[..., None]
-    toast = smooth(.0, .75, burn); C = mix(wd * (1 - .8 * toast)[..., None], C, smooth(.45, .95, burn))
-    bc = bkc / bkc.mean() * np.array([.075, .050, .036]) * (.55 + .45 * smooth(-1, 1, bkh))[..., None]; C = mix(C, mix(bc, (.020, .0175, .016), .25 + .65 * burn), hasb)
-    # ash: dust on what looks up, whitest along the edges of the blocks where the char has burnt through
-    edge = np.exp(-(np.clip(d - wide, 0, 1) / .0021)) * (1 - crack); fall = smooth(-.15, .95, up + .28 * nz(.03, .04, 14, 3))
-    ash = np.clip(fall * (.50 + 1.15 * edge) * smooth(-.8, .9, nz(.022, .03, 15, 4)) * (.35 + .65 * burn) + .75 * edge * smooth(.25, .7, hot) * smooth(-.3, .8, nz(.012, .012, 16, 2)), 0, 1)
-    ash *= .85 + .15 * nz(.0012, .0012, 17); ac = mix((.33, .315, .30), (.68, .665, .64), smooth(-1, 1, nz(.01, .015, 18, 3))); C = mix(C, ac, np.clip(ash, 0, .93)); H = H + .0005 * ash
-    # glow
-    seam = np.exp(-(d / (wide * 1.25 + .0004)) ** 2); hot = np.clip(hot, 0, 1.15); skin = smooth(.52, 1.05, hot) * np.clip(.48 + .26 * nz(.009, .009, 19, 3) + .20 * (blk - .5), 0, 1)
-    G = np.clip(smooth(.10, .80, hot) * (.92 * seam + .30 * crack2) + skin * (1 - .55 * edge), 0, 1) * (1 - .55 * np.clip(ash, 0, 1) * (1 - seam))
-    rough = np.clip(mix(.74 - .22 * sheen, .95, np.clip(ash * 1.3, 0, 1)) + .04 * grain, .35, 1)
-    return dict(H=H, C=C, R=rough, G=G, hot=hot, pos=X)
+    raw: how far (metres) either end is still wood; dust: how much ash it has kept; crust: burnt through, white all over."""
+    from relief import noise as N3, sample as tile
+    sec = lg.sec; P, L = sec.P, lg.L; h, w = round(P / px), round(L / px); pv, pu = P / h, L / w
+    j = np.round((np.arange(h) + .5) * sec.N / h).astype(int) % sec.N; x = ((np.arange(w) + .5) / w - .5) * L; X, Nn = lg.at(j, x); own = X.astype('f4') + seed * .37
+    R = np.array(Quaternion(pose[1]).to_matrix()); X = X @ R.T + np.array(pose[0]); Nn = Nn @ R.T; up, z = Nn[..., 2], X[..., 2]; nz = lambda c, k, o=1, g=.5: N3(own, c, 600 + k, o, g)          # c: along, across, through
+    S, U = np.meshgrid((np.arange(h) + .5) * pv, x, indexing='ij'); t = cKDTree(others); gap = np.minimum(t.query(X[::4, ::4], workers=2)[0], .2); gap = ndi.zoom(gap, (h / gap.shape[0], w / gap.shape[1]), order=1, mode='nearest', grid_mode=True)[:h, :w]
+    # how hot: toward the coals under the grate, and wherever two logs warm one another
+    mid = np.clip(1.15 - (abs(X[..., 0]) / .25) ** 3, 0, 1); hot = .98 * np.exp(-np.clip(z - low, 0, 1) / .040) * smooth(-.35, .70, -up) * mid + .80 * np.exp(-gap / .011) * smooth(-1., .5, -up + .45) * mid
+    e0, e1 = U + L / 2, L / 2 - U; end = np.minimum(e0, e1); hot = hot * smooth(.0, .06, end + .02 * nz(.05, 1)) + .16 * nz(.045, 2, 3) - .05; hot = hot + crust * (.62 * smooth(-.02, L / 2, U) + .12 - .30 * np.clip(up, 0, 1))
+    # how far the fire has eaten along it: a ragged front that runs ahead in the grain, faster underneath
+    rag = .016 * N3(own, (.09, .009, .009), 603, 4, .6) + .010 * nz(.05, 4, 2); front = lambda e, r: smooth(-.022, .026, e - r + rag + .030 * np.clip(-up, 0, 1) + .05 * np.clip(hot, 0, 1)) if r else np.ones((h, w)); burn = np.minimum(front(e0, raw[0]), front(e1, raw[1])); wood = sec.tag[j][:, None] > 0
+    # relief: blocks of char, domed and shrunk apart; the wood it came from; bark
+    d, blk, ds, du = alligator(U, S, P, seed, (.023, .0125)); wide = .00035 + .00075 * smooth(-1.2, 1.6, nz(.03, 5, 2)) + .0009 * smooth(.2, .9, hot) + .0006 * crust; crack = 1 - smooth(wide * .45, wide * 1.6, d)
+    d2, blk2, _, _ = alligator(U, S, P, seed + 7, (.0080, .0046)); crack2 = (1 - smooth(.00012, .00065, d2)) * smooth(-.3, .9, nz(.022, 6, 2)); grain = N3(own, (.022, .0011, .0011), 607, 2); lump = nz(.012, 8, 3); burr = nz(.0012, 9, 2)
+    gone = smooth(.93, .95, blk); char = .0030 * np.sqrt(np.clip(d / .0065, 0, 1)) + .0021 * (blk - .5) - .0030 * crack - .0007 * crack2 + .00020 * grain + .00025 * lump - .0024 * gone
+    fib = N3(own, (.075, .0016, .0016), 610, 3); split = smooth(1.2, 2.1, N3(own, (.11, .0042, .0042), 611, 2)); woodH = .00050 * fib - .0016 * split
+    pb, ph_ = _bark(); o = np.random.default_rng(seed).random(2); bkc, bkh = tile(pb, S / .42 + o[0], U / .42 + o[1]), tile(ph_, S / .42 + o[0], U / .42 + o[1])
+    hasb = smooth(-.06, .06, bark - .5 + .40 * nz(.038, 12, 4) - .55 * np.clip(hot, 0, 1) - .25 * smooth(.5, 1, burn)) * (~wood) if bark else np.zeros((h, w)); big = .0026 * noise(h, w, .06 / pv, .11 / pu, seed * 50 + 11, 2)
+    H = mix(woodH, char, smooth(.45, .95, burn)); H = mix(H, .0034 + .0014 * bkh + .30 * char * smooth(.4, 1, burn), hasb) + big
+    # colour. Char is black as velvet in the cracks, satin on the blocks
+    sheen = smooth(.0008, .0045, d) * smooth(-.6, 1.4, nz(.014, 13, 2) + 1.4 * (blk2 - .5)); C = mix((.0125, .0112, .0105), (.038, .035, .033), sheen) * (1 + .22 * grain + .10 * burr)[..., None] * (1 - .75 * crack - .3 * crack2)[..., None]
+    ov = _split(); q = tile(ov, U / .62 + o[1], S / .50 + o[0]); wd = np.array([.335, .215, .122]) * q * (1 + .13 * fib + .08 * nz((.25, .02, .02), 14, 2) - .55 * split)[..., None]; smoke = smooth(-.8, 1.4, nz(.05, 15, 4)); wd = wd * (.80 - .34 * smoke)[..., None]
+    C = mix(mix(wd, wd * np.array([.42, .27, .19]), smooth(.02, .22, burn)), C, smooth(.34, .80, burn)); bc = bkc * np.array([.098, .073, .056]) * (.50 + .55 * smooth(-1.2, 1.2, bkh))[..., None]; C = mix(C, mix(bc, np.array([.0215, .0190, .0175]) * (.6 + .6 * smooth(-1, 1.2, bkh))[..., None], smooth(.15, .7, burn)), hasb)
+    # ash, block by block: a grey skin on some, none on others, white along the edges where the char has burnt away, a dusting on what looks up
+    edge = np.exp(-(np.clip(d - wide, 0, 1) / .0013)) * (1 - crack); e2 = np.exp(-d2 / .0006) * (1 - crack2); age = nz(.055, 16, 3); fall = smooth(-.1, .95, up); done = smooth(.55, 1., burn)
+    skin = smooth(.58, 1.08, .55 * blk + .22 * age + .16 * nz(.008, 17, 3) + .10 * grain + .24 * fall + .28 * smooth(.35, .9, hot) + .75 * crust) * dust; rim = edge * smooth(-.35, 1.2, nz(.016, 18, 3) + .8 * (blk - .5) + .5 * age) * (.45 + .55 * dust); veil = fall * smooth(-.4, 1.6, nz(.018, 19, 4) + .3 * burr) * .42 * dust
+    ash = np.clip(.80 * skin * (1 - .25 * crack2) + .80 * rim + .22 * e2 * skin + veil, 0, 1) * mix(done, done * (.35 + .5 * smooth(0, 1.4, bkh)), hasb) * (1 - .92 * crack) * (1 - .5 * gone); ash = np.clip(ash * (1 + .16 * grain + .10 * burr), 0, 1)
+    ac = mix((.24, .225, .208), (.60, .575, .54), np.clip(smooth(-1.2, 1.3, nz(.011, 20, 3) + .4 * burr) + .45 * edge, 0, 1)); ac = mix(ac, ac * np.array([1., .88, .75]), .6 * smooth(.4, 1.8, nz(.025, 21, 2))); C = mix(C, ac, .90 * ash); H = H + .00045 * ash * (1 + .5 * nz(.0028, 22, 2)); C = C * (1 - .45 * np.exp(-gap / .006))[..., None]
+    # glow: deep in the cracks first; where it is hottest whole blocks, seen through their ash
+    seam = np.exp(-(d / (wide * 1.15 + .0003)) ** 2); hot = np.clip(hot, 0, 1.15); whole = smooth(.50, 1.05, hot) * np.clip(.55 + .30 * nz(.010, 23, 3) + .45 * (blk - .5), 0, 1)
+    G = np.clip(smooth(.12, .78, hot) * (.95 * seam + .28 * crack2) + whole * (1 - .55 * edge) * (1 - .50 * ash), 0, 1) * done; G = np.clip(G + .10 * smooth(.35, .9, hot) * done, 0, 1)
+    rough = np.clip(mix(mix(.66 - .16 * sheen, .82, 1 - done), .96, np.clip(ash * 1.3, 0, 1)) + .04 * grain, .35, 1); return dict(H=H, C=C, R=rough, G=G)
 
 
-def cap_picture(lg, pose, side, sgn, seed):
-    """One charred cut end: year rings, checks from the pith, a glowing seam or two."""
-    n = CAP; sec = lg.sec; E = abs(sec.pts).max() * 1.12; px = 2 * E / n; v, u = np.meshgrid((np.arange(n) + .5) * px - E, (np.arange(n) + .5) * px - E, indexing='ij'); a0 = seed * 77 + (sgn > 0)
-    dy, dz = u - sec.pith[0], v - sec.pith[1]; a = np.arctan2(dz, dy); rr = np.hypot(dy, dz) + 1e-6; rho = rr / sec.R(a); nz = lambda s, k, o=1: noise(n, n, s / px, s / px, a0 * 50 + k, o)
-    rho_ = rho + .012 * nz(.02, 1, 2); k = sec.r0 / .0034; f = (rho_ * k) % 1; rings = np.where(f < .8, f / .8, (1 - f) / .2)
-    rng = np.random.default_rng(a0); cr = np.zeros((n, n)); dist = np.full((n, n), 1.)
-    for i in range(rng.integers(7, 11)):                                # checks run outward from the pith and gape toward the bark or the heart
-        t, w0, r0, r1 = rng.uniform(-math.pi, math.pi), rng.uniform(.0006, .0017), rng.uniform(0, .45), rng.uniform(.55, 1.05)
-        q = np.angle(np.exp(1j * (a - t - .10 * nz(.03, 5 + i)))) * rr; dd = abs(q) + 9 * (abs(np.cos(a - t)) * 0 + (np.cos(a - t) < 0)); ww = w0 * smooth(r0 - .05, r0 + .2, rho) * smooth(r1 + .02, r1 - .25, rho)
-        dist = np.minimum(dist, dd / (ww + 1e-5)); cr = np.maximum(cr, 1 - smooth(.5, 1.5, dd / (ww + 1e-5)))
-    q, blk, _, _ = alligator(rr + .2, (a + math.pi) * sec.r0 * .62, TAU * sec.r0 * .62, a0 + 3, (.013, .0095), px); q = q * np.clip(rho / .62, .15, 1.3)          # blocks run to the heart
-    c2 = (1 - smooth(.0002, .0010, q)) * smooth(-.9, .4, nz(.02, 20, 2)) * smooth(.12, .3, rho); cr = np.maximum(cr, .85 * c2)
-    H = .00035 * rings + .0010 * (blk - .5) - .0028 * cr + .0005 * nz(.006, 21, 3); rim = smooth(.90, .97, rho)
-    C = mix((.018, .0165, .0155), (.055, .049, .044), .45 * rings + .35 * smooth(-1, 1, nz(.012, 22, 3))) * (1 - .8 * cr)[..., None]
-    ash = np.clip(smooth(.4, 2.6, nz(.02, 23, 4)) * .8 + .75 * np.exp(-q / .0013) * smooth(-.6, 1.2, nz(.03, 24, 2)) + .35 * smooth(.8, 1.0, rho) * smooth(-.5, 1, nz(.02, 27, 2)), 0, 1) * (1 - cr); C = mix(C, (.40, .385, .365), ash * .75)
-    R = np.array(Quaternion(pose[1]).to_matrix()); up = R[2, 1] * u + R[2, 2] * v; hot = np.clip(smooth(.055, -.02, up + pose[0][2] - .105 + .010 * nz(.02, 25, 2)) * .9, 0, 1)
-    G = np.clip(np.maximum(np.exp(-(dist / 1.2) ** 2), .8 * np.exp(-(q / .0009) ** 2) * smooth(-.6, .5, nz(.02, 20, 2))) * smooth(.15, .8, hot) + smooth(.75, 1, hot) * (.22 + .2 * nz(.006, 26, 2)), 0, 1) * (1 - .5 * ash)
-    return dict(H=H, C=C, R=np.clip(.7 + .25 * ash, 0, 1), G=G * .85, E=E, px=px)
+_B = {}
+def _bark():
+    """Pine bark, its colour and its height, evened out."""
+    if 'b' not in _B: c = picture(tex('pine_bark', 'diff', '2k')); h = picture(tex('pine_bark', 'disp', '2k'), colour=False); g = c.mean(-1, keepdims=True); c = c / c.mean((0, 1)); c = mix(c, g / g.mean() * np.ones(3), .55); _B['b'] = c.astype('f4'), ((h - h.mean()) / (h.std() + 1e-6)).astype('f4')
+    return _B['b']
+def _split():
+    """The grain of split oak along u, about 1."""
+    if 's' not in _B: v = np.swapaxes(picture(tex('oak_veneer_01', 'diff', '2k')), 0, 1); _B['s'] = (v / ndi.gaussian_filter(v, (120, 120, 0), mode='wrap')).astype('f4')
+    return _B['s']
+
+
+def cap_picture(lg, pose, sgn, seed, px, raw=0., crust=0., low=.105):
+    """A cut end: sawn wood gone grey with smoke where the fire has not reached it, char from below; year rings, checks from the pith, a glowing seam or two."""
+    from relief import noise as N3
+    sec = lg.sec; E = abs(sec.pts).max() * 1.08; n = round(2 * E / px); px = 2 * E / n; v, u = np.meshgrid((np.arange(n) + .5) * px - E, (np.arange(n) + .5) * px - E, indexing='ij'); a0 = seed * 77 + (sgn > 0); Pn = np.stack([u, v, np.full_like(u, a0 * .3)], -1).astype('f4')
+    dy, dz = u - sec.pith[0], v - sec.pith[1]; a = np.arctan2(dz, dy); rr = np.hypot(dy, dz) + 1e-6; rho = rr / sec.R(a); nz = lambda s, k, o=1: N3(Pn, s, 640 + k, o)
+    R = np.array(Quaternion(pose[1]).to_matrix()); up = R[2, 1] * u + R[2, 2] * v; high = up + pose[0][2]; inside = cKDTree(sec.pts).query(np.stack([u, v], -1).reshape(-1, 2))[0].reshape(n, n)          # metres to the bark or the split
+    rho_ = rho + .012 * nz(.02, 1, 2); k = sec.r0 / .0030; f = (rho_ * k) % 1; rings = np.where(f < .8, f / .8, (1 - f) / .2); rng = np.random.default_rng(a0); cr = np.zeros((n, n)); dist = np.full((n, n), 9.)
+    for i in range(rng.integers(8, 13)):                                # checks run outward from the pith and gape toward the bark or the heart
+        t, w0, r0, r1 = rng.uniform(-math.pi, math.pi), rng.uniform(.0004, .0015), rng.uniform(0, .45), rng.uniform(.55, 1.05)
+        q = np.angle(np.exp(1j * (a - t - .10 * nz(.03, 5 + i)))) * rr; dd = abs(q) + 9 * (np.cos(a - t) < 0); ww = w0 * smooth(r0 - .05, r0 + .2, rho) * smooth(r1 + .02, r1 - .25, rho); dist = np.minimum(dist, dd / (ww + 1e-5)); cr = np.maximum(cr, 1 - smooth(.5, 1.5, dd / (ww + 1e-5)))
+    q, blk, _, _ = alligator(rr + .2, (a + math.pi) * sec.r0 * .62, TAU * sec.r0 * .62, a0 + 3, (.012, .0085), px); q = q * np.clip(rho / .62, .15, 1.3); burn = smooth(-.014, .014, (.55 * sec.r0 * (.45 - raw * 14) - up) + .012 * nz(.02, 30, 4) + .012 * smooth(.012, 0, inside)) if raw else np.ones((n, n)); burn = np.maximum(burn, smooth(.007, .001, inside + .003 * nz(.008, 31, 2)))
+    c2 = (1 - smooth(.00015, .0008, q)) * smooth(-.9, .4, nz(.02, 20, 2)) * smooth(.12, .3, rho) * smooth(.4, .9, burn); cr = np.maximum(cr, .9 * c2); saw = N3(np.stack([(u * .8 + v * .6), (v * .8 - u * .6) * .02, 0 * u], -1), .0021, 660, 2)
+    H = .00022 * rings + .00012 * saw * (1 - burn) + .0009 * (blk - .5) * burn - .0024 * cr + .0004 * nz(.006, 21, 3); Cw = mix((.40, .265, .155), (.225, .135, .072), smooth(.35, .98, rings)) * (1 + .06 * saw + .07 * nz(.0012, 32))[..., None]; Cw = mix(Cw, Cw * np.array([.52, .47, .42]), smooth(-1.1, 1.2, nz(.035, 33, 4))) * (1 - .82 * cr)[..., None]
+    Cc = mix((.0135, .0122, .0115), (.040, .036, .033), .45 * rings + .4 * smooth(-1, 1, nz(.012, 22, 3))) * (1 - .8 * cr)[..., None]; C = mix(mix(Cw, Cw * np.array([.55, .40, .30]), smooth(.02, .35, burn)), Cc, smooth(.3, .8, burn)); done = smooth(.6, 1, burn)
+    ash = np.clip(smooth(.6, 2.2, nz(.018, 23, 4) + .8 * (blk - .5) + 1.6 * crust) * .8 + .80 * np.exp(-q / .0010) * smooth(-.5, 1., nz(.03, 24, 2) + crust) + .45 * smooth(.006, 0., inside) * smooth(-.5, 1, nz(.015, 27, 2)), 0, 1) * (1 - cr) * done; C = mix(C, mix((.33, .31, .285), (.60, .58, .55), smooth(-1, 1, nz(.009, 28, 2))), ash * .85)
+    hot = np.clip(np.exp(-np.clip(high - low, 0, 1) / .030) * smooth(.03, -.03, up + .010 * nz(.02, 25, 2)) * .95 + .9 * crust * (sgn > 0), 0, 1) * done; G = np.clip(np.maximum(np.exp(-(dist / 1.2) ** 2), .85 * np.exp(-(q / .0008) ** 2) * smooth(-.6, .5, nz(.02, 20, 2))) * smooth(.15, .8, hot) + smooth(.7, 1, hot) * (.24 + .2 * nz(.006, 26, 2)), 0, 1) * (1 - .5 * ash)
+    return dict(H=H, C=C, R=np.clip(.72 + .24 * ash + .06 * (1 - burn), 0, 1), G=G * .85, E=E, px=px)
 
 
 HOT = [(0., (0, 0, 0)), (.18, (.07, .0050, .0003)), (.45, (.52, .066, .004)), (.75, (1., .235, .020)), (1., (1.35, .56, .085))]    # mask -> colour of the glow (linear)
@@ -379,53 +387,67 @@ def glowing(mat, path, strength):
     return mat
 
 
-LOOK = [dict(bark=.62, raw=.55), dict(bark=0, raw=0), dict(), dict(bark=.45, raw=.8), dict(bark=.75, raw=.35), dict(raw=.7)]
+# the six logs as FIRE_LOGS has them (raw: metres of wood still sound at the left and the right end), then the two ends in the ash
+LOOK = [dict(bark=.72, raw=(.060, .035)), dict(raw=(0., .018), dust=1.05), dict(raw=(.022, 0.)), dict(bark=.62, raw=(.070, .020), dust=.8), dict(bark=.80, raw=(.055, .045), dust=.75), dict(raw=(.012, .060), dust=.85), dict(bark=.50, crust=.8, low=.012), dict(crust=1., low=.012)]
+def fire_all(): return [*zip(fire_shapes(), FIRE_POSE), *fire_ends()]
+
+
+def fire_layout():
+    """Where each skin and each pair of ends lies in the picture: scale (metres to a picture element) and lower left corners."""
+    LG = [lg for lg, _ in fire_all()]; box = lambda px: [(i, 0, round(lg.L / px), round(lg.sec.P / px)) for i, lg in enumerate(LG)] + [(i, 1 + c, *[round(2 * abs(lg.sec.pts).max() * 1.08 / px)] * 2) for i, lg in enumerate(LG) for c in (0, 1)]
+    def lay(px):
+        free = [(0, 0, A, A)]; at = {}                              # the largest first, each into the lowest gap that takes it
+        for i, c, w, h in sorted(box(px), key=lambda b: (-b[3] * b[2], b[0], b[1])):
+            w, h = w + 10, h + 10; fit = [f for f in free if f[2] >= w and f[3] >= h]
+            if not fit: return None
+            f = min(fit, key=lambda f: (min(f[2] - w, f[3] - h), f[1], f[0])); free.remove(f); x, y, W, H = f; at[i, c] = (x + 5, y + 5); free += [(x + w, y, W - w, h), (x, y + h, W, H - h)] if W - w < H - h else [(x + w, y, W - w, H), (x, y + h, w, H - h)]
+        return at
+    px = .00040
+    while lay(px) is None: px += .000005
+    return px, lay(px)
+
+
 def fire_pictures():
-    names = ['fire_logs_c.png', 'fire_logs_n.png', 'fire_logs_r.png', 'fire_logs_g.png', 'fire_logs_h.npz']
+    names = ['burning_c.png', 'burning_n.png', 'burning_r.png', 'burning_g.png', 'burning_h.npz']
     def draw():
-        C, N, R, G = np.full((A, A, 3), .02), np.full((A, A, 3), (.5, .5, 1.)), np.full((A, A), .8), np.zeros((A, A)); keep = {}; LG = fire_shapes(); cloud = []
-        for lg, p in zip(LG, FIRE_POSE):
-            X, _ = lg.at(np.arange(0, 720, 8), np.linspace(-lg.L / 2, lg.L / 2, 120)); cloud.append(X.reshape(-1, 3) @ np.array(Quaternion(p[1]).to_matrix()).T + np.array(p[0]))
-        for i, (lg, p, k) in enumerate(zip(LG, FIRE_POSE, LOOK)):
-            s = log_picture(lg, p, np.vstack([c for q, c in enumerate(cloud) if q != i]), 100 + i, k.get('bark', 0), k.get('raw', 0)); y0 = i * ROW + 4; pv, pu = lg.sec.P / LINE, lg.L / STRIP
-            low = ndi.gaussian_filter(s['H'], (.0040 / pv, .0055 / pu), mode=('wrap', 'nearest')); keep[f'h{i}'] = low.astype(np.float32)
-            rows = np.arange(-4, LINE + 4) % LINE; sl = slice(y0 - 4, y0 + LINE + 4)
-            for T, v in ((C, s['C']), (N, normal_map(s['H'] - low, (pv, pu), (True, False))), (R, s['R']), (G, s['G'])):
-                T[sl, 4:4 + STRIP] = v[rows]; T[sl, :4] = v[rows][:, :1]; T[sl, 4 + STRIP:8 + STRIP] = v[rows][:, -1:]
-            for c in (0, 1):
-                s = cap_picture(lg, p, s, c * 2 - 1, 100 + i); x0 = 1524 + c * (CAP + 8); yy = slice(y0 + 30, y0 + 30 + CAP); xx = slice(x0, x0 + CAP)
-                C[yy, xx], N[yy, xx], R[yy, xx], G[yy, xx] = s['C'], normal_map(s['H'], s['px'], (False, False)), s['R'], s['G']
+        C, N, R, G = np.full((A, A, 3), .02), np.full((A, A, 3), (.5, .5, 1.)), np.full((A, A), .8), np.zeros((A, A)); keep = {}; all_ = fire_all(); cloud = []; px, at = fire_layout()
+        for lg, p in all_: X, _ = lg.at(np.arange(0, 720, 8), np.linspace(-lg.L / 2, lg.L / 2, 120)); cloud.append(X.reshape(-1, 3) @ np.array(Quaternion(p[1]).to_matrix()).T + np.array(p[0]))
+        def put(x, y, s, n, wrap):
+            for T, v in ((C, s['C']), (N, n), (R, s['R']), (G, s['G'])):
+                h, w = v.shape[:2]; rows, cols = np.arange(-4, h + 4), np.clip(np.arange(-4, w + 4), 0, w - 1); T[y - 4:y + h + 4, x - 4:x + w + 4] = v[rows % h if wrap else np.clip(rows, 0, h - 1)][:, cols]
+        for i, ((lg, p), k) in enumerate(zip(all_, LOOK)):
+            s = log_picture(lg, p, np.vstack([c for q, c in enumerate(cloud) if q != i]), 100 + i, px, **k); h, w = s['H'].shape; pv, pu = lg.sec.P / h, lg.L / w; low = ndi.gaussian_filter(s['H'], (.0040 / pv, .0055 / pu), mode=('wrap', 'nearest')); keep[f'h{i}'] = low.astype(np.float32); put(*at[i, 0], s, normal_map(s['H'] - low, (pv, pu), (True, False)), True)
+            for c in (0, 1): s = cap_picture(lg, p, c * 2 - 1, 100 + i, px, k.get('raw', (0, 0))[c], k.get('crust', 0), k.get('low', .105)); put(*at[i, 1 + c], s, normal_map(s['H'], s['px'], (False, False)), False)
         save(names[0], C, True); save(names[1], N); save(names[2], R); save(names[3], G); np.savez_compressed(os.path.join(GEN, names[4]), **keep)
     return made(names, draw)
 
 
 def burning_logs():
-    """The six logs and a half-burnt end that rolled out in front, as one mesh with the material 'fire_logs'."""
-    c, n, r, g, hz = fire_pictures(); Hs = np.load(hz); B = Parts(); ns, nx = 30, 33
-    for i, (lg, p) in enumerate([*zip(fire_shapes(), FIRE_POSE), FIRE_END]):
-        stub = i == 6; i = 4 if stub else i; nx = 13 if stub else 33          # the end wears the first part of the thin round's skin
-        rng = np.random.default_rng(900 + i + 50 * stub); sec = lg.sec; j = sec.pick(ns); m = len(j); L = lg.L; low = Hs[f'h{i}']; e = .006
-        x = np.r_[-L / 2 + .0015, np.linspace(-L / 2 + e, L / 2 - e, nx), L / 2 - .0015]; X = np.array(lg.at(j, x)[0]); Nn = lg.at(j, x)[1]; tx = (x / L + .5) * (L / .45 * .92 if stub else 1.) + (.03 if stub else 0.)
+    """The six logs and two half-burnt ends that fell off them, as one mesh with the material 'fire_logs'."""
+    c, n, r, g, hz = fire_pictures(); Hs = np.load(hz); B = Parts(); px, at = fire_layout()
+    for i, (lg, p) in enumerate(fire_all()):
+        stub = i > 5; nx = 15 if stub else 33; ns = 26 if stub else 30; rng = np.random.default_rng(900 + i + 50 * stub); sec = lg.sec; j = sec.pick(ns); m = len(j); L = lg.L; low = Hs[f'h{i}']; LINE, STRIP = low.shape; ox, oy = at[i, 0]; e = .006
+        x = np.r_[-L / 2 + .0015, np.linspace(-L / 2 + e, L / 2 - e, nx), L / 2 - .0015]; X = np.array(lg.at(j, x)[0]); Nn = lg.at(j, x)[1]; tx = x / L + .5
         q = ndi.map_coordinates(low, np.meshgrid(j / sec.N * LINE - .5, tx * STRIP - .5, indexing='ij'), order=1, mode='grid-wrap'); X = X + Nn * q[..., None]
-        if stub: ax = X.mean(0, keepdims=True); X[..., 1:] = (ax + (X - ax) * (1 - .62 * smooth(-.01, L / 2, x))[None, :, None] * (1 + .10 * rng.standard_normal((m, 1, 1)) * smooth(0, L / 2, x)[None, :, None]))[..., 1:]          # eaten to a point
-        rag = ndi.gaussian_filter1d(rng.normal(0, .0045, (m, 2)), 1.2, axis=0, mode='wrap')                                    # burnt ends are never flat
+        if stub: ax = X.mean(0, keepdims=True); X[..., 1:] = (ax + (X - ax) * (1 - (.62 if i == 6 else .45) * smooth(-.01, L / 2, x))[None, :, None] * (1 + .10 * rng.standard_normal((m, 1, 1)) * smooth(0, L / 2, x)[None, :, None]))[..., 1:]          # eaten to a point
+        rag = ndi.gaussian_filter1d(rng.normal(0, .0045, (m, 2)), 1.2, axis=0, mode='wrap') * [.25 if LOOK[i].get('raw', (0, 0))[a] else 1. for a in (0, 1)]                                    # burnt ends are never flat, sawn ones are
         for a, (k, sg) in enumerate(((0, -1), (-1, 1))):
             mid = X[:, k].mean(0); X[:, k] = mid + (X[:, k] - mid) * .955; X[:, k, 0] += rag[:, a]; X[:, k + (1 if a == 0 else -1), 0] += rag[:, a]
         V = X.transpose(1, 0, 2).reshape(-1, 3); nn = len(x); F = grid_faces(nn, m, True); jj = np.r_[j, j[0] + sec.N] / sec.N; U = []
         # the corners' order in grid_faces: (row, i), (row, i+1), (row+1, i+1), (row+1, i); here a row is a place along the log
-        fx = lambda a: (4 + tx[a] * STRIP) / A; fy = lambda b: (i * ROW + 4 + jj[b] * LINE) / A
+        fx = lambda a: (ox + tx[a] * STRIP) / A; fy = lambda b: (oy + jj[b] * LINE) / A
         for a in range(nn - 1):
             for b in range(m): U += [(fx(a), fy(b)), (fx(a), fy(b + 1)), (fx(a + 1), fy(b + 1)), (fx(a + 1), fy(b))]
-        E = abs(sec.pts).max() * 1.12; F, U = list(F), list(map(tuple, U)); base = len(V); Vc = []
+        E = abs(sec.pts).max() * 1.08; CAP = round(2 * E / px); F, U = list(F), list(map(tuple, U)); base = len(V); Vc = []
         for a, (row, sg) in enumerate(((0, -1), (nn - 1, 1))):
             ringp = V[row * m:row * m + m]; mid = ringp.mean(0); o1 = base + len(Vc); inner = mid + (ringp - mid) * .55; inner[:, 0] += sg * (.0015 + rng.normal(0, .0018, m)); Vc += [*inner, mid + np.array([sg * rng.uniform(-.002, .002), 0, 0])]
-            x0, y0 = 1524 + a * (CAP + 8), i * ROW + 34; uv = lambda q: ((x0 + (q[1] / E + 1) / 2 * CAP) / A, (y0 + (q[2] / E + 1) / 2 * CAP) / A)
+            x0, y0 = at[i, 1 + a]; uv = lambda q: ((x0 + (q[1] / E + 1) / 2 * CAP) / A, (y0 + (q[2] / E + 1) / 2 * CAP) / A)
             for b in range(m):
                 b2 = (b + 1) % m; f = (row * m + b, row * m + b2, o1 + b2, o1 + b); t = (o1 + b, o1 + b2, o1 + m); pf = [V[f[0]], V[f[1]], inner[b2], inner[b]]; pt = [inner[b], inner[b2], mid]
                 if sg < 0: f, t, pf, pt = f[::-1], t[::-1], pf[::-1], pt[::-1]
                 F += [f, t]; U += [uv(q) for q in pf] + [uv(q) for q in pt]
         V = np.vstack([V, Vc]) @ np.array(Quaternion(p[1]).to_matrix()).T + np.array(p[0]); B.add(V, F, U)
-    m = pbr('fire_logs', color=c, normal=n, rough=r); m.name = 'fire_logs'; glowing(m, g, 3.2)
+    m = pbr('fire_logs', color=c, normal=n, rough=r); m.name = 'fire_logs'; from coals import GLOW; from relief import matte; glowing(matte(m, .3), g, GLOW)
     return B.object('fire_logs', m, sharp=62)
 
 
@@ -443,104 +465,9 @@ def fire_grate():
     return B.object('fire_grate', iron(), sharp=50)
 
 
-BED = 1024                                                       # the embers' picture: left the ash bed seen from above, right sixteen kinds of coal
-def bed_height(x, y):
-    """The heap of ash and embers under the grate; it has run out toward the room. Returns height and how far out a point lies (1 = the edge)."""
-    ry = np.where(np.asarray(y) > 0, .212, .247); a = np.arctan2(y / ry, x / .385); r = np.hypot(x / .385, y / ry) / (1 + .060 * np.sin(3 * a + 1) + .045 * np.sin(5 * a + 4) + .035 * np.sin(8 * a) + .02 * np.sin(13 * a + 2))
-    h = .060 * np.clip(1 - r ** 1.9, 0, 1) ** 1.05 * (1 + .15 * np.sin(17 * x + 1.) * np.cos(23 * y + 2) + .10 * np.sin(41 * x) * np.sin(37 * y + 1))
-    return np.where(r < 1, h, 0), r
-
-
-def ember_pictures():
-    names = ['embers_c.png', 'embers_n.png', 'embers_r.png', 'embers_g.png', 'embers_h.npz']
-    def draw():
-        n = BED; px = .80 / n; y, x = np.meshgrid((np.arange(n) + .5) * px - .40, (np.arange(n) + .5) * px - .40, indexing='ij'); base, r = bed_height(x, y); rng = np.random.default_rng(5)
-        nz = lambda s, k, o=1: noise(n, n, s / px, s / px, 500 + k, o); heat = np.clip(1.15 - 1.25 * np.hypot(x / .33, (y - .025) / np.where(y > .025, .16, .15)) ** 1.15 + .24 * nz(.06, 1, 3), 0, 1.1)          # it burns under the logs; what has run out in front is ash
-        ash = mix((.38, .368, .35), (.70, .688, .665), smooth(-1.4, 1.2, nz(.05, 2, 4))); C = mix(ash, (.075, .068, .063), smooth(.9, 2.3, nz(.03, 3, 4)) * .7); C = C * (1 + .10 * nz(.0016, 4, 2))[..., None]
-        H = .0030 * nz(.022, 5, 4) + .0006 * nz(.003, 6, 2); G = np.clip(smooth(.55, 1.05, heat) * smooth(-.2, 1.4, nz(.022, 7, 3)) * .8, 0, 1); R = np.full((n, n), .96)
-        for _ in range(1100):                                      # coals half sunk in the ash, big in the middle, crumbs outside
-            t, q = rng.random() * TAU, rng.random() ** .6 * 1.12; cx, cy = .375 * q * math.cos(t), .226 * q * math.sin(t) - .012; s = min(.019, .0035 + rng.gamma(1.6, .0032) * (1.25 - .6 * q)); m = int(s * 1.6 / px) + 2
-            i, j = int((cy + .40) / px), int((cx + .40) / px)
-            if not (m < i < n - m and m < j < n - m): continue
-            a = slice(max(i - m, 0), i + m), slice(max(j - m, 0), j + m); dx, dy = x[a] - cx, y[a] - cy; k = rng.integers(3, 6); ph = rng.random(k) * TAU
-            f = np.sum([np.clip((dx * math.cos(b) + dy * math.sin(b)) / (s * u), 0, 3) ** 4 for b, u in zip(np.arange(k) * TAU / k + ph * .35, rng.uniform(.7, 1.15, k))], 0) ** .25 * (1 + .07 * nz_g[a]); on = smooth(1.04, .84, f); top = np.sqrt(np.clip(1 - f, 0, 1)) * s * .55 + s * .10
-            hot = np.clip(heat[a].mean() + rng.normal(-.08, .30), 0, 1); H[a] = mix(H[a], np.maximum(H[a], H[a].mean() + top), on); fl = rng.uniform(.25, .95)
-            cc = mix((.019, .0175, .0165), (.42, .405, .385), np.clip(fl * smooth(-.9, 1.1, nz_c[a]) * smooth(.0, .32, 1 - f) * (.55 + .45 * smooth(.1, .8, q)) + .05, 0, 1)); C[a] = mix(C[a], cc, on); R[a] = mix(R[a], np.full_like(f, .72 + .2 * fl), on)
-            e = np.exp(-np.clip(1 - f, 0, 1) / .16); g = np.clip(hot * 1.35 - .30, 0, 1) * np.clip(.16 + .85 * e + .30 * nz_g[a], 0, 1); G[a] = np.clip(mix(G[a] * (1 - .25 * on), g, on), 0, 1)
-        dust = smooth(-1.0, 1.0, nz(.045, 9, 4) + .8 * smooth(.45, .9, r)) * (1 - .8 * smooth(.15, .5, G)); C = mix(C, mix((.44, .428, .41), (.76, .748, .725), smooth(-1, 1, nz(.004, 10, 3))), .86 * dust)          # powder over everything
-        under = np.clip(ndi.gaussian_filter(H, 4) - H, 0, .003) / .003; C = C * (1 - .55 * under)[..., None]; soot = smooth(1.02, .74, r + .09 * nz(.035, 8, 4) + .03 * nz(.004, 11, 2)); C = mix((.022, .020, .018), C, .06 + .94 * soot)
-        CC, NN, RR, GG = np.full((n, 2 * n, 3), .03), np.full((n, 2 * n, 3), (.5, .5, 1.)), np.full((n, 2 * n), .9), np.zeros((n, 2 * n))
-        low = ndi.gaussian_filter(H, .0085 / px); CC[:, :n], NN[:, :n], RR[:, :n], GG[:, :n] = C, normal_map(H - low, px, (False, False)), R, G * smooth(1.0, .75, r)
-        t = 256; q = .045 / t                                        # sixteen coals, hottest first (row by row from below)
-        for k in range(16):
-            hot = 1.05 - k / 15 * 1.05; z = lambda s, i, o=1: noise(t, t, s / q, s / q, 700 + 20 * k + i, o); v, u = np.meshgrid(np.arange(t) * q, np.arange(t) * q, indexing='ij')
-            d, b, _, _ = alligator(u, v, t * q, 800 + k, (.012, .009)); w = .0003 + .0004 * smooth(-1, 1, z(.01, 1)); cr = 1 - smooth(w * .4, w * 1.8, d); fl = np.clip(smooth(-.3, 1.2, z(.009, 2, 4) + .5 * (hot > .3) - .35 * (hot > .75)) * .9 + .1 * z(.001, 3), 0, 1) * (1 - .6 * cr)
-            c = mix(mix((.016, .0145, .0135), (.045, .041, .038), smooth(.0006, .004, d)), (.44, .425, .40), fl * .85); h = .0009 * np.sqrt(np.clip(d / .003, 0, 1)) - .0011 * cr + .0004 * z(.004, 4, 3) + .0003 * fl
-            g = np.clip(hot, 0, 1) ** 1.3 * np.clip(.95 * np.exp(-(d / (w * 2.2 + .0004)) ** 2) + smooth(.35, 1, hot) * (.44 + .22 * z(.007, 5, 3)), 0, 1) * (1 - .55 * fl)
-            sl = slice(k // 4 * t, k // 4 * t + t), slice(n + k % 4 * t, n + k % 4 * t + t); CC[sl], NN[sl], RR[sl], GG[sl] = c, normal_map(h, q), np.clip(.72 + .25 * fl, 0, 1), g
-        save(names[0], CC, True); save(names[1], NN); save(names[2], RR); save(names[3], GG); np.savez_compressed(os.path.join(GEN, names[4]), h=low.astype(np.float32))
-    nz_c = noise(BED, BED, 8, 8, 531, 3); nz_g = noise(BED, BED, 9, 9, 532, 2)
-    return made(names, draw)
-
-
-def coal(size, k, seed):
-    """A broken piece of charcoal: a cube with k cuts to an edge, knocked about. Returns V, F, UV within one tile (0..1)."""
-    rng = np.random.default_rng(seed); g = np.linspace(-1, 1, k + 1); idx, V, F, U = {}, [], [], []
-    def vert(p):
-        key = tuple(np.round(p, 4))
-        if key not in idx: idx[key] = len(V); V.append(p)
-        return idx[key]
-    for ax in range(3):
-        for sg in (-1, 1):
-            o = rng.random(2) * .55; a, b = [(1, 2), (2, 0), (0, 1)][ax]
-            for i in range(k):
-                for j in range(k):
-                    c = []
-                    for di, dj in ((0, 0), (1, 0), (1, 1), (0, 1)):
-                        p = np.zeros(3); p[ax] = sg; p[a] = g[i + di]; p[b] = g[j + dj]; c.append((vert(p), (o[0] + (i + di) / k * .45, o[1] + (j + dj) / k * .45)))
-                    if sg < 0: c = c[::-1]
-                    F.append([q[0] for q in c]); U += [q[1] for q in c]
-    V = np.array(V); V = V * (1 - .16 * (np.abs(V) ** 4).sum(1, keepdims=True) / 3); V = V / np.linalg.norm(V, axis=1, keepdims=True) ** .38
-    d = unit(rng.standard_normal((5, 3))); cut = rng.uniform(.62, .95, 5)
-    for n, c in zip(d, cut): V = V - n * np.clip(V @ n - c, 0, None)[:, None]                         # broken faces
-    V = V + rng.normal(0, .045, V.shape); V = V * np.array([1.25, .95, .75]) * rng.uniform(.8, 1.15, 3) * size / 2; q = Quaternion(unit(rng.standard_normal(4)))
-    return V @ np.array(q.to_matrix()).T, F, np.array(U)
-
-
-def embers():
-    """Glowing coals and ash: the heap on the hearth, pieces lying on it and on the bars between the logs. Material 'fire_embers'."""
-    c, n, r, g, hz = ember_pictures(); low = np.load(hz)['h']; B = Parts(); m = pbr('fire_embers', color=c, normal=n, rough=r); m.name = 'fire_embers'; glowing(m, g, 3.2)
-    nr, na = 14, 54; V, F, U = [(0, 0, 0)], [], []
-    for i in range(1, nr + 1):
-        for j in range(na):
-            a = j * TAU / na; q = i / nr * 1.03; x, y = .385 * q * math.cos(a), (.212 if math.sin(a) > 0 else .247) * q * math.sin(a); f = q / max(float(bed_height(np.array(x), np.array(y))[1]), 1e-6); V.append((np.clip(x * f, -.398, .398), np.clip(y * f, -.29, .24), 0))
-    V = np.array(V, float); V[:, 2] = bed_height(V[:, 0], V[:, 1])[0]; e = bed_height(V[:, 0], V[:, 1])[1]
-    V[:, 2] += sample(low, (V[:, 1] + .40) / .80 * BED - .5, (V[:, 0] + .40) / .80 * BED - .5, False) * smooth(1.0, .8, e); V[:, 2] = np.clip(V[:, 2], 0, 1) + .0014 * smooth(1.03, .97, e)
-    for j in range(na):
-        k = (j + 1) % na; F.append((0, 1 + j, 1 + k)); F += [(1 + i * na + j, 1 + (i + 1) * na + j, 1 + (i + 1) * na + k, 1 + i * na + k) for i in range(nr - 1)]
-    for f in F: U += [((V[i, 0] + .40) / .80 / 2, (V[i, 1] + .40) / .80) for i in f]
-    B.add(V, F, U); rng = np.random.default_rng(77); bars = [-.26 + i * .104 for i in range(6)]
-    logs = [(np.array(Quaternion(p[1]).to_matrix()), np.array(p[0]), lg) for lg, p in zip(fire_shapes(), FIRE_POSE)]
-    cloud = cKDTree(np.vstack([lg.at(np.arange(0, 720, 10), np.linspace(-lg.L / 2, lg.L / 2, 90))[0].reshape(-1, 3) @ R.T + t for R, t, lg in logs]))
-    def put(size, k, x, y, z, hot, s):
-        V, F, U = coal(size, k, s); t = int(np.clip(round((1 - hot) * 15 + rng.normal(0, 1.2)), 0, 15)); u = (U * .96 + .02 + (t % 4, t // 4)) / 4; B.add(V + (x, y, z), F, np.stack([.5 + u[:, 0] / 2, u[:, 1]], -1))
-    n1 = 0
-    while n1 < 74:                                                    # on the heap
-        a, q = rng.random() * TAU, rng.random() ** .55 * 1.05; x, y = .365 * q * math.cos(a), .218 * q * math.sin(a) - .012; s = rng.uniform(.016, .042) * (1.1 - .35 * q); z = float(bed_height(np.array(x), np.array(y))[0])
-        put(s, 3 if s > .036 else 2, x, y, z + s * .24, 1.05 - .95 * q + rng.normal(0, .12), 1000 + n1); n1 += 1
-    n2 = tries = 0
-    while n2 < 34 and tries < 4000:                                   # caught on the bars, between and under the logs
-        tries += 1; b = bars[rng.integers(1, 5)]; x, y, s = b + rng.normal(0, .012), rng.uniform(-.135, .14), rng.uniform(.020, .038); z = .090 + s * .34
-        if not s * .22 < cloud.query((x, y, z))[0] < s * .9 + .02: continue
-        put(s, 3 if s > .034 else 2, x, y, z, .92 - 3.5 * max(0, abs(x) - .11) + rng.normal(0, .1), 2000 + n2); n2 += 1
-    for i in range(24):                                               # crumbs that rolled off
-        a, q = rng.random() * TAU, rng.uniform(.92, 1.10); put(rng.uniform(.007, .017), 1, .385 * q * math.cos(a), .235 * q * math.sin(a) - .010, .004, .12 if rng.random() < .85 else .8, 3000 + i)
-    for i, (x, y, s, h) in enumerate(((-.115, -.232, .036, .45), (-.075, -.250, .024, .30), (.045, -.243, .030, .62), (.255, -.236, .027, .15), (-.262, -.222, .032, .10), (.300, -.205, .022, .55), (-.180, -.252, .018, .75))): put(s, 3, x, y, float(bed_height(np.array(x), np.array(y))[0]) + s * .28, h, 4000 + i)          # fallen out in front
-    return B.object('fire_embers', m, sharp=45)
-
-
 def log_fire():
     """The fire without its flames. Origin: middle of the firebox floor, the room toward -Y. Returns [grate, logs, embers]."""
+    from coals import embers
     return [fire_grate(), burning_logs(), embers()]
 
 

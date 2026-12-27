@@ -57,7 +57,7 @@ export class Air {
 
   // while the room's reflections are taken: only what shines by itself
   taking(lamps, fire, on = true) { this.u.uDusk.value = lamps * this.dusk; this.mouth.visible = on && fire > 0; for (const o of [...this.snow, ...this.panes, ...this.steam]) o.visible = !on; }
-  dusk = .74;
+  dusk = .5;
 
   update(dt, eye, room) {
     this.u.uTime.value += dt; this.u.uEye.value.copy(eye); this.u.uFire.value = room.u.uFire.value; this.u.uLamps.value = room.u.uLamps.value; this.u.shine.value = room.u.shine.value; this.u.uLines.value = room.post.h || 900;

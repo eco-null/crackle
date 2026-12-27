@@ -115,6 +115,23 @@ def unwrap(objs, size, fill=.70):
     return W, Hh
 
 
+def fine(o):
+    """Small things keep their light in their corners: a loudspeaker's side with four of them knows nothing of the shade across it. Long edges are cut, where they can be seen."""
+    longest = 9 if o.name.endswith('.shade') else .042 if o.name.startswith(('speaker', 'receiver', 'reading', 'open_book')) else .20 if o.name.startswith(('rack', 'curtain_rod', 'fire_tools', 'B07HSGP')) else .10 if o.name.startswith(('B07', 'mantel', 'curtain', 'log_', 'console', 'record')) else .13; me = o.data; co = np.empty(len(me.vertices) * 3, np.float32); me.vertices.foreach_get('co', co); co = co.reshape(-1, 3) @ np.array(o.matrix_world.to_3x3()).T; e = np.empty(len(me.edges) * 2, np.int32); me.edges.foreach_get('vertices', e); e = e.reshape(-1, 2)
+    if not len(e) or np.linalg.norm(co[e[:, 0]] - co[e[:, 1]], axis=1).max() < longest: return 0
+    own = me.has_custom_normals; was = len(me.polygons)
+    if own: n = np.empty(len(me.loops) * 3, np.float32); me.corner_normals.foreach_get('vector', n); me.attributes.new('was_normal', 'FLOAT_VECTOR', 'CORNER').data.foreach_set('vector', n)
+    bm = bmesh.new(); bm.from_mesh(me); M = o.matrix_world.to_3x3(); hid = bm.faces.layers.int.get('hidden')
+    for _ in range(6):
+        long = [x for x in bm.edges if (M @ (x.verts[0].co - x.verts[1].co)).length > longest and (hid is None or any(not f[hid] for f in x.link_faces))]
+        if not long: break
+        bmesh.ops.subdivide_edges(bm, edges=long, cuts=1, use_grid_fill=True); bmesh.ops.triangulate(bm, faces=[f for f in bm.faces if len(f.verts) > 3])
+    bm.to_mesh(me); bm.free()
+    if own:
+        n = np.empty(len(me.loops) * 3, np.float32); me.attributes['was_normal'].data.foreach_get('vector', n); n = n.reshape(-1, 3); n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-9); me.normals_split_custom_set(n.tolist()); me.attributes.remove(me.attributes['was_normal'])
+    return len(me.polygons) - was
+
+
 def prep(blend, out, size):
     bpy.ops.wm.open_mainfile(filepath=blend); os.makedirs(out, exist_ok=True); sc = bpy.context.scene; info = {}; import colours; colours.harmonize(out)
     for o in [o for o in bpy.data.objects if o.type == 'MESH' and o.get('bake') in ('map', 'vert')]: triangulate(o)
@@ -122,6 +139,7 @@ def prep(blend, out, size):
     unseen([o for o in ours if not leafy(o) and not o.name.startswith(('firebox', 'fire_'))], [o for o in ours if not leafy(o)])           # one may put one's head into the fireplace
     for o in ours:
         if 'hidden' not in o.data.attributes: o.data.attributes.new('hidden', 'INT', 'FACE')
+    print('cut finer:', sum(fine(o) for o in ours if o.get('bake') == 'vert'), 'triangles more')
     for name in 'AB':
         objs = [o for o in bpy.data.objects if o.get('bake') == 'map' and o.get('atlas') == name]; info[name] = unwrap(objs, size); note = []
         for i, o in enumerate(objs): a = o.data.attributes.new('part', 'INT', 'FACE'); a.data.foreach_set('value', np.full(len(o.data.polygons), i, np.int32)); note.append(o.name)

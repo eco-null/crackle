@@ -187,6 +187,34 @@ def fine(objs, size):
     return objs
 
 
+def pillar_candle(metal, at, r=.031, h=.074):
+    """A thick beeswax candle, burnt down a little, in a shallow brass dish. Its wax lets the flame through: most under the rim, less with each centimetre down."""
+    rnd = np.random.default_rng(5); N = 56; th = np.arange(N) / N * 2 * np.pi
+    def turned(name, prof, mat, wobble=0.):
+        bm = bmesh.new(); rows = []
+        for i, (q, z) in enumerate(prof):
+            if q < 1e-5: rows.append([bm.verts.new((0, 0, z))] * N); continue
+            w = wobble * (np.sin(th * 2 + 1.1) * .5 + np.sin(th * 3 + 4.) * .35 + np.sin(th * 5 + 2.) * .2); rows.append([bm.verts.new((q * math.cos(t), q * math.sin(t), z + (w[j] if z > h * .8 else 0))) for j, t in enumerate(th)])
+        for a, b in zip(rows, rows[1:]):
+            for j in range(N):
+                f = []; [f.append(x) for x in (a[j], a[(j + 1) % N], b[(j + 1) % N], b[j]) if x not in f]
+                if len(f) > 2: bm.faces.new(f)
+        bmesh.ops.recalc_face_normals(bm, faces=bm.faces); return add(name, bm, mat, angle=40)
+    dish = turned('candle_dish', [(0, .0004), (.044, .0004), (.052, .0030), (.0575, .0078), (.0590, .0092), (.0602, .0090), (.0605, .0080), (.0598, .0072), (.0535, .0052), (.046, .0030), (.034, .0026), (0, .0026)][::-1], metal); box_uv(dish, .3)
+    z0 = .0028; e = .0035; side = [(r - .001, z0), (r, z0 + .001)] + [(r - .0002 * math.sin(k), z0 + .001 + (h - e - .001) * k / 11) for k in range(1, 12)]
+    rim = [(r - e + e * math.cos(a), z0 + h - e + e * math.sin(a)) for a in (.45, .9, 1.3, 1.8, 2.4)]; pool = [(r * q, z0 + h - .0045 - .0045 * (1 - q * q)) for q in (.78, .66, .5, .34, .18, .07)] + [(0, z0 + h - .0090)]
+    wax = turned('candle_wax', (side + rim + pool)[::-1], pbr('beeswax', color=(.72, .56, .34), rough=.38), wobble=.0011); wax.data.transform(Matrix.Identity(4)); box_uv(wax, .3)
+    for v in wax.data.vertices:                                                                      # two runs of wax, long cold
+        a = math.atan2(v.co.y, v.co.x); q = math.hypot(v.co.x, v.co.y)
+        if q > r * .97:
+            for at_, w, low, d in ((-1.35, .16, .030, .0024), (-.75, .12, .048, .0018), (2.4, .15, .022, .0022)): g = math.exp(-((a - at_) / w) ** 2) * d * min(1, max(0, (v.co.z - low) / .006)); v.co.x *= 1 + g / q; v.co.y *= 1 + g / q
+    top = z0 + h; ga = wax.data.attributes.new('glow', 'FLOAT_COLOR', 'POINT')
+    for i, v in enumerate(wax.data.vertices):
+        q = math.hypot(v.co.x, v.co.y); g = .62 * math.exp(-max(0, top - v.co.z) / .017) + .035 if q > r * .8 else .95; ga.data[i].color = (g, g * .56, g * .23, 1)
+    wax['shade'] = 1; wick = turned('candle_wick', [(0, top - .010), (.0009, top - .010), (.0008, top + .001), (.0005, top + .0035), (0, top + .0038)][::-1], pbr('wick', color=(.03, .022, .018), rough=.9)); box_uv(wick, .3)
+    put([dish, wax, wick], at); CANDLES.append((at[0], at[1], at[2] + top + .002, .027))
+
+
 def without(objs, *words):
     """Takes off the faces whose material is called so: painted flames, and glass that would only cost a pass."""
     for o in objs:
@@ -258,8 +286,8 @@ def library(m, M):
         if 'top' in o.name: o['dens'] = 3.4                                     # right before the eye, and full of small shadows
         if 'records' in o.name: o['bake'] = 'vert'
     put(m.receiver(), m.RECEIVER_AT); put(m.headphones(), (-.62, .02, TABLE_Z), 22); ph('potted_plant_04', (-.96, .06, TABLE_Z), 40, .82, None)     # nothing tall between the eye and the fire
-    put(m.mug(), (-.325, -.085, TABLE_Z), -150); STEAM.append((-.325, -.085, TABLE_Z + .085))
-    put(m.reading_stack(1), (.415, -.045, TABLE_Z), -7); put(m.matchbox(), (-.335, .115, TABLE_Z), 24)
+    put(m.mug(), (-.328, -.130, TABLE_Z), -150); STEAM.append((-.328, -.130, TABLE_Z + .085)); pillar_candle(importlib.import_module('hearthside').brass(), (-.362, .160, TABLE_Z))      # the lamp's light ends at the turntable: a flame of its own for the other side
+    put(m.reading_stack(1), (.415, -.045, TABLE_Z), -7); put(m.matchbox(), (-.300, .040, TABLE_Z), 24)
     put(fine(m.speaker(), .14), (-1.43, .06, 0), 9); put(fine(m.speaker(), .14), (1.10, .06, 0), -9)
     put(m.record_crate(), (1.53, .22, 0), -16); put(m.record_sleeve(4), (1.45, -.235, .002), -13, -15)
     # ---- books: both sides of the window, and the whole wall behind ----

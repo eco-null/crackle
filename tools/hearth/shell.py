@@ -88,10 +88,13 @@ def sheet(name, origin, u, v, us, vs, holes, mat, uv=2., flip=False, cell=.45):
 
 
 class Relief:
-    """A displacement picture read as heights at (u, v) in tiles."""
-    def __init__(self, name):
+    """A displacement picture read as heights at (u, v) in tiles. soft: rounds its forms off, in picture elements."""
+    def __init__(self, name, soft=0):
         from PIL import Image
         d = np.asarray(Image.open(tex(name, 'disp', '1k')).convert('L'), dtype=np.float32) / 255
+        if soft:
+            from scipy.ndimage import gaussian_filter
+            d = gaussian_filter(d, soft, mode='wrap')
         lo, hi = np.percentile(d, [2, 98]); self.d = np.clip((d - lo) / (hi - lo), 0, 1); self.n = d.shape[0]
     def __call__(self, u, v):
         n = self.n; x, y = (u % 1) * n, ((1 - v) % 1) * n; i, j = int(x), int(y); a, b = x - i, y - j
@@ -105,7 +108,6 @@ def materials():
     M['plaster'] = ph_pbr('painted_plaster_wall', as_='plaster', tint=(.95, .83, .66), bump=.9)
     M['floor'] = ph_pbr('old_wooden_floor_02', as_='floor', tint=(1.05, .86, .72), bump=.8)
     M['stone'] = ph_pbr('rustic_stone_wall', as_='stone', tint=(1., .95, .9), bump=1.1)
-    M['slab'] = ph_pbr('rock_surface', as_='slab', res='1k', tint=(.78, .74, .72), bump=1.)
     M['beam'] = ph_pbr('rough_wood', as_='beam', tint=(.66, .43, .27), bump=1.1)
     M['boards'] = ph_pbr('weathered_planks', as_='boards', tint=(1.15, .82, .58), bump=1.)
     M['trim'] = ph_pbr('walnut_veneer', as_='trim', res='1k', tint=(.40, .30, .23), bump=.5)
@@ -166,8 +168,10 @@ def ceiling(M):
 
 
 def chimney(M):
-    """The breast as one skin of stone, laid over left side, front and right side, pushed out by the stones' real relief."""
-    R = Relief('rustic_stone_wall'); T = 1.75; DEEP = .042; out = []
+    """The breast as one skin of rubble, laid over left side, front and right side, pushed out by the stones' real relief, but softly: a sharp
+    ledge would catch the fire's light as a splinter. The mouth has a surround of dressed stone (mason.py), an iron bar under its lintel, an oak mantel above."""
+    import mason, hearthside
+    R = Relief('rustic_stone_wall', 7); T = 1.75; DEEP = .027; out = []
     d = Y1 - BREAST; L = d + BW + d; x0, x1 = FX - BW / 2, FX + BW / 2; r = .035
     def base(s):
         # position and outward normal along the way round, corners rounded
@@ -178,7 +182,7 @@ def chimney(M):
         if s < d + BW + r:
             a = (s - d - BW + r) / (2 * r) * math.pi / 2; n = Vector((math.sin(a), -math.cos(a), 0)); return Vector((x1 - r, BREAST + r, 0)) + n * r, n
         return Vector((x1, BREAST + s - d - BW, 0)), Vector((1, 0, 0))
-    o0, o1 = d + BW / 2 - OPEN_W / 2, d + BW / 2 + OPEN_W / 2; top = HEARTH + OPEN_H
+    o0, o1 = d + BW / 2 - OPEN_W / 2 - .11, d + BW / 2 + OPEN_W / 2 + .11; top = HEARTH + OPEN_H + .11                    # the hole ends behind the surround
     def lines(a, b, step, keep):
         c = sorted({a, b, *[k for k in keep if a < k < b]}); g = []
         for p, q in zip(c, c[1:]):
@@ -190,7 +194,7 @@ def chimney(M):
         if (i, j) not in V:
             s, z = S[i], Z[j]; p, n = base(s); h = R(s / T, z / T)
             edge = min(1, min(abs(s - 0), abs(s - L)) / .05)
-            V[i, j] = bm.verts.new(p + n * (DEEP * (h - .25) * edge) + Vector((0, 0, z)))
+            V[i, j] = bm.verts.new(p + n * (DEEP * (h - .30) * edge) + Vector((0, 0, z)))
         return V[i, j]
     for i in range(len(S) - 1):
         for j in range(len(Z) - 1):
@@ -200,40 +204,49 @@ def chimney(M):
             q = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)]
             f = bm.faces.new([vert(*k) for k in q])
             for l, (a, b) in zip(f.loops, q): l[uvl].uv = (S[a] / T, Z[b] / T)
-    # the opening's cheeks: the stones carried round into it
-    iS = {round(s, 6): i for i, s in enumerate(S)}; jZ = {round(z, 6): j for j, z in enumerate(Z)}; i0, i1, j0, j1 = iS[round(o0, 6)], iS[round(o1, 6)], jZ[round(HEARTH, 6)], jZ[round(top, 6)]
-    N = 9; W = .115
-    for side, i in ((1, i0), (-1, i1)):
-        prev = [vert(i, j) for j in range(j0, j1 + 1)]; start = [v.co.copy() for v in prev]
-        for k in range(1, N + 1):
-            t = k / N; row = []
-            for m, j in enumerate(range(j0, j1 + 1)):
-                s, z = S[i] + side * -1 * 0, Z[j]; h = R((S[i] + side * t * W) / T, z / T)
-                y = start[m].y + (BREAST + W - start[m].y) * t
-                row.append(bm.verts.new((start[m].x + side * DEEP * .8 * (h - R(S[i] / T, z / T)) * min(1, t * 3), y, z)))
-            for m in range(len(row) - 1):
-                q = [prev[m], row[m], row[m + 1], prev[m + 1]] if side > 0 else [prev[m], prev[m + 1], row[m + 1], row[m]]
-                f = bm.faces.new(q)
-                for l in f.loops: l[uvl].uv = ((S[i] + side * (l.vert.co.y - BREAST)) / T, l.vert.co.z / T)
-            prev = row
     st = add('chimney', bm, M['stone'], angle=75)
     m = st.modifiers.new('d', 'DECIMATE'); m.ratio = .20; apply(st)
     for p in st.data.polygons: p.use_smooth = True
-    out.append(st)
-    # iron lintel under the stones, an oak mantel above
-    bar = [block('lintel', (OPEN_W + .30, .160, .062), (FX, BREAST + .032, top + .027), M['iron'], bevel=.004, uv=.5, sub=.05)]
-    for k in range(7):                                                                      # it stands proud of the stones, held by rivets
-        bm = bmesh.new(); bmesh.ops.create_uvsphere(bm, u_segments=14, v_segments=8, radius=.0095, matrix=Matrix.Diagonal((1, .55, 1, 1)), calc_uvs=True); q = add('rivet', bm, M['iron']); q.data.transform(Matrix.Translation(Vector((FX + (k - 3) * (OPEN_W + .20) / 6, BREAST - .048, top + .027))))
-        for p in q.data.polygons: p.use_smooth = True
-        bar.append(q)
-    out.append(join(bar, 'lintel'))
-    out.append(block('mantel', (2.36, .30, .19), (FX, BREAST - .115, 1.40), M['beam'], bevel=.014, uv=1.5, turn='yz', rough=.016, seed=5, sub=.05, seg=3, skip=()))
-    for dx in (-.78, .78): out.append(block('corbel', (.15, .22, .20), (FX + dx, BREAST - .085, 1.21), M['beam'], bevel=.014, uv=1.4, rough=.012, seed=int(dx * 10) + 30, sub=.05))
+    out.append(st); out.append(mason.mouth(OPEN_W, OPEN_H, (FX, BREAST, HEARTH)))
+    # a flat bar carries the lintel, bent to its camber, its ends let into the jambs; the smith's hammer shows on it
+    w = OPEN_W + .07; bar = block('lintel', (w, .060, .0115), (FX, BREAST - mason.PROUD + .064, HEARTH + OPEN_H - .0060), hearthside.iron(), bevel=.0022, uv=.12, sub=.03, seg=2, skip=('-x', '+x'))
+    for v in bar.data.vertices:
+        x, y = (v.co.x - FX) / (OPEN_W / 2), v.co.y * 31; v.co.z += mason.CAMBER * max(0., 1 - x * x) + .0007 * noise.noise(Vector((x * 9, y * .3, 2))); v.co.y += .0013 * noise.noise(Vector((x * 7, 1, 5 + round(y / 1.8))))
+    out.append(bar)
+    mantel = block('mantel', (2.36, .30, .19), (FX, BREAST - .115, 1.40), M['beam'], bevel=.014, uv=1.5, turn='yz', rough=.016, seed=5, sub=.05, seg=3, skip=()); out.append(mantel)
+    for k, dx in enumerate((-.78, .78)): out.append(corbel(M, FX + dx, 1.311, k))
     return out
 
 
+def corbel(M, x, top, seed, w=.125, deep=.205, high=.205):
+    """An oak bracket under the mantel: an upright nose, a hollow and a round swept back to the wall, its edges eased with a plane."""
+    P = [(.012, 0), (-deep, 0), (-deep, -.054)]
+    P += [(-deep + .012 + .062 * math.sin(a), -.060 - .058 * (1 - math.cos(a))) for a in [math.pi / 2 * i / 7 for i in range(8)]]                                   # the hollow
+    c = P[-1]; P += [(c[0] + .012 + .098 * math.sin(a), c[1] - .004 - .071 * (1 - math.cos(a)) ** .9) for a in [math.pi / 2 * i / 8 for i in range(9)]]                # the round
+    P += [(P[-1][0] + .004, -high + .004), (P[-1][0] + .012, -high), (.012, -high)]
+    bm = bmesh.new(); A, B = [[bm.verts.new((x + s * w / 2, BREAST + y, top + z)) for y, z in P] for s in (-1, 1)]; n = len(P)
+    for i in range(n - 1): bm.faces.new([A[i], A[i + 1], B[i + 1], B[i]])
+    bm.faces.new(A[::-1]); bm.faces.new(B); bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
+    edges = [e for e in bm.edges if len(e.link_faces) == 2 and abs(e.calc_face_angle(0)) > 1.0 and (e.verts[0].co - e.verts[1].co).length > .001]
+    bmesh.ops.bevel(bm, geom=edges, offset=.006, segments=2, affect='EDGES', profile=.6)
+    for v in bm.verts: v.co += Vector((.0016 * noise.noise(v.co * 14), .0016 * noise.noise(v.co * 14 + Vector((9, 0, 0))), 0))
+    bmesh.ops.triangulate(bm, faces=[f for f in bm.faces if len(f.verts) > 4])
+    o = add('corbel', bm, M['beam'], angle=35); uv = o.data.uv_layers[0]; me = o.data; rnd = random.Random(seed + 4).random()
+    along = [0.]
+    for a, b in zip(P, P[1:]): along.append(along[-1] + math.dist(a, b))
+    def way(y, z):                                                                          # how far along the profile
+        best = (9., 0.)
+        for a, b, l in zip(P, P[1:], along): ux, uy = b[0] - a[0], b[1] - a[1]; n = math.hypot(ux, uy); t = min(1., max(0., ((y - a[0]) * ux + (z - a[1]) * uy) / n / n)); best = min(best, (math.hypot(y - a[0] - t * ux, z - a[1] - t * uy), l + t * n))
+        return best[1]
+    for p in me.polygons:                                                                   # sawn from a post: the grain follows the front down, and runs upright on the sides
+        for li in p.loop_indices:
+            c = me.vertices[me.loops[li].vertex_index].co; uv.data[li].uv = ((c.y / 1.4 + rnd, c.z / 1.4 + rnd * .7) if abs(p.normal.x) > .6 else (c.x / 1.4 + rnd + .31, -way(c.y - BREAST, c.z - top) / 1.4 + rnd * .3))
+    return weighted(o)
+
+
 def hearth(M):
-    out = []; w, front = 2.62, 3.12; x0, x1 = FX - w / 2, FX + w / 2; R = Relief('rustic_stone_wall'); T = 1.75; DEEP = .038
+    import mason
+    out = []; w, front = 2.62, 3.12; x0, x1 = FX - w / 2, FX + w / 2; R = Relief('rustic_stone_wall', 5); T = 1.75; DEEP = .030
     # its stone foot, front and ends
     top = HEARTH - .055; d = BREAST - front; L = d + w + d; bm = bmesh.new(); uvl = bm.loops.layers.uv.new('UVMap')
     S = [L * i / 236 for i in range(237)]; Z = [top * j / 22 for j in range(23)]; r = .03
@@ -252,11 +265,7 @@ def hearth(M):
             f = bm.faces.new([V[i][j], V[i + 1][j], V[i + 1][j + 1], V[i][j + 1]])
             for l, (a, b) in zip(f.loops, ((i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1))): l[uvl].uv = (S[a] / T + .37, Z[b] / T + .21)
     foot = add('hearth_foot', bm, M['stone'], angle=75); m = foot.modifiers.new('d', 'DECIMATE'); m.ratio = .5; apply(foot); out.append(foot)
-    # two thick slabs with a joint, worn along the edge
-    for k, (a, b) in enumerate(((x0 - .035, FX + .31), (FX + .316, x1 + .035))):
-        o = block('slab', (b - a, BREAST - front + .045 + .02, .062), ((a + b) / 2, (front - .045 + BREAST + .02) / 2, HEARTH - .031), M['slab'], bevel=.012, seg=3, uv=1.6, rough=.0065, seed=40 + k, sub=.06, skip=('+y',))
-        out.append(o)
-    return out
+    out.append(mason.hearthslabs((FX, BREAST, HEARTH))); return out                          # and two great slabs on it
 
 
 def firebox(M):

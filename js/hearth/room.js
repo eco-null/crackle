@@ -18,7 +18,7 @@ const HERE = new URL('../../assets/hearth/', import.meta.url).href, VERSION = '0
 const GRATE = new THREE.Vector3(-2.4, .36, -3.955);           // middle of the firebox floor
 const PROBE = new THREE.Vector3(-1.7, 1.25, -1.1), DESK = new THREE.Vector3(-.1, .98, .02);            // where the reflections are taken: the room's, and the console's for what stands on it
 const LO = new THREE.Vector3(-5, 0, -4.2), HI = new THREE.Vector3(2, 2.9, 2.4);
-const HOLD = { firebox: .55, 'fire-logs': .12, 'fire-embers': .10, 'wrought-iron': .5, iron: .10 };   // how much of the fire's own light the things in it show, see FRAG
+const HOLD = { firebox: .20, 'fire-logs': .12, 'fire-embers': .10, 'wrought-iron': .5, iron: .10 };   // how much of the fire's own light the things in it show, see FRAG
 const FLAME = .32;                                            // height of the fire's middle over the grate
 
 // ---------- the material ----------
@@ -246,7 +246,7 @@ export class HearthRoom {
     const names = new Set(head.materials.flatMap((m) => [m.map, m.relief, m.metalMap, m.glowMap, m.emitMap]).filter(Boolean)), maps = {};
     for (const k of ['light', 'fire', 'sway', 'from', 'glare']) names.add(`${k}-a`).add(`${k}-b`);
     names.add('outside');
-    total = names.size + 2; step();
+    total = names.size + 3; step();
     const picture = async (name) => {
       const light = /^(light|fire|sway|from|glare)-[ab]$/.test(name), blob = await (await get(`${name}.webp`)).blob(), how = { premultiplyAlpha: 'none', colorSpaceConversion: 'none' }; let bm = await createImageBitmap(blob, how);
       const long = Math.max(bm.width, bm.height), k = light || long <= 256 ? 1 : this.q.size < 1 ? .5 : long > this.q.cap && !/^(fire|stone|floor)/.test(name) ? this.q.cap / long : 1;
@@ -255,13 +255,19 @@ export class HearthRoom {
       if (!light) { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = Math.min(this.q.aniso, this.renderer.capabilities.getMaxAnisotropy()); if (!/-[nmg]$/.test(name)) t.colorSpace = THREE.SRGBColorSpace; } else { t.generateMipmaps = false; t.minFilter = THREE.LinearFilter; }
       maps[name] = t; step();
     };
-    await Promise.all([...names].map(picture));
+    // the fire's film, as it comes: its numbers are no colours
+    const reel = async (name) => {
+      let bm = await createImageBitmap(await (await get(`${name}.webp`)).blob(), { premultiplyAlpha: 'none', colorSpaceConversion: 'none', ...name === 'flame' && this.q.size < 1 && { resizeWidth: 2040, resizeQuality: 'high' } });
+      const t = new THREE.Texture(bm); t.flipY = t.premultiplyAlpha = t.generateMipmaps = false; t.minFilter = t.magFilter = THREE.LinearFilter; t.needsUpdate = true; return t;
+    };
+    const burning = Promise.all([reel('flame'), reel('flame-way'), get('flame.json').then((r) => r.json())]).then(([map, way, data]) => (step(), { map, way, data }));
+    await Promise.all([burning, ...[...names].map(picture)]);
     if (this.gone) return;
     const base = {};
     for (const [name, m] of Object.entries(head.maps)) { const t = this.own(new THREE.DataTexture(new Uint16Array((await inflate(part(m.base))).buffer), m.w, m.h, THREE.RGBAFormat, THREE.HalfFloatType)); t.minFilter = t.magFilter = THREE.LinearFilter; t.needsUpdate = true; base[name] = t; }
     for (const [i, key] of [[0, 'fromS'], [1, 'fromF']]) { const [x, y, z] = head.grid, t = this.own(new THREE.Data3DTexture(await inflate(part(head.gridData[i])), x, y, z)); t.minFilter = t.magFilter = THREE.LinearFilter; t.unpackAlignment = 1; t.needsUpdate = true; this.u[key].value = t; }
     this.u.uLo.value.fromArray(head.lo); this.u.uSpan.value = head.span; this.maps = maps; this.baseMaps = base;
-    this.fire = new Fire(this.renderer, { quality: this.quality });
+    this.fire = new Fire(this.renderer, { quality: this.quality, film: await burning });
     // the meshes, one to a material and atlas
     this.solid = new THREE.Group(); this.root.add(this.solid); this.dark = this.own(new THREE.DataTexture(new Uint8Array(4), 1, 1)); this.dark.needsUpdate = true;
     for (const m of head.meshes) {

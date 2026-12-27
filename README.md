@@ -59,7 +59,7 @@ Fireside is not a photo. It is a whole room at real size: a stone chimney with a
 
 <img src="docs/fireside.webp" alt="The turntable on its console in the fireside room, a log fire burning in a stone chimney behind it" width="100%">
 
-Step back (O), then drag to look around and scroll out to see all of it. The fire is alive: every tongue of flame is a small gas simulation, the coals breathe, and the light it throws was traced from three places in the grate, so every shadow in the room moves with the flames.
+Step back (O), then drag to look around and scroll out to see all of it. The flames are a gas fire solved in three dimensions around those very logs: they cling to the wood, tear loose and go out. The coals breathe, and the light was traced from three places in the grate, so every shadow in the room moves with the fire.
 
 <img src="docs/fire.webp" alt="The log fire up close: flames between charred logs, glowing coals under the iron grate, sooty brick behind" width="100%">
 
@@ -171,7 +171,7 @@ css/app.css       layout, glass, themes
 js/deck3d.js      the 3D turntable: model, materials, lighting, motion
 js/app.js         state, search, panels, keys
 js/materials.js   bodies, pressings, hardware, rooms
-js/hearth/        the fireside room: room.js draws it, fire.js burns, air.js is what hangs in the air
+js/hearth/        the fireside room: room.js draws it, fire.js burns, air.js is what hangs in the air, lens.js and film.js are the camera
 tools/hearth/     how that room was modelled, lit and packed (Blender, Python); not needed to run
 js/sources/       spotify.js, youtube.js, local.js
 js/lyrics.js      LRCLIB lookup

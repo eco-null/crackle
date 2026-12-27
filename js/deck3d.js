@@ -2384,6 +2384,7 @@ export class Turntable {
       t.keyNear = L.keyAt?.[2] < -10 ? inView([L.keyAt[0], L.keyAt[1], 16], this.side, 95) : t.keyPos.clone();
       t.wide = L.wide ?? KEY_SIZE; t.near = L.near ?? (t.wide < .25 ? 130 : 300);
       if (L.rimI) t.rimI *= L.rimI;
+      if (L.rimAt) t.rimPos.copy(inView(L.rimAt, this.side, 95));
       if (L.boxI) t.boxI *= L.boxI;
       sunlight();
     };
@@ -3756,7 +3757,7 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
         // a tall screen would show the deck and no fire: wide enough for both, from the deck's far edge to the hearth
         const tall = smooth(Math.max(0, Math.min(1, (1 - W / H) / .4))) * k, F = this.live.hearth;
         if (tall) {
-          const from = Math.atan2(F[0] * this.side - p.x, F[2] - p.z), a = from - Math.sign(F[0] * this.side) * -.09, b = Math.atan2(27 * this.side - p.x, -p.z), turn = (x) => Math.atan2(Math.sin(x), Math.cos(x)), span = turn(b - a), way = a + span / 2, up = Math.asin(to.y) * .35;
+          const from = Math.atan2(F[0] * this.side - p.x, F[2] - p.z), a = from - Math.sign(F[0] * this.side) * .13, b = Math.atan2(27 * this.side - p.x, -p.z), turn = (x) => Math.atan2(Math.sin(x), Math.cos(x)), span = turn(b - a), way = a + span / 2, up = Math.asin(to.y) * .35;
           to.lerp(new THREE.Vector3(Math.sin(way) * Math.cos(up), Math.sin(up), Math.cos(way) * Math.cos(up)), tall).normalize();
           this.camera.fov += (2 * Math.atan(Math.tan(Math.min(.5, Math.abs(span) / 2 + .02)) / (W / H)) * 180 / Math.PI - this.camera.fov) * tall; cx += (W / 2 - cx) * tall; cy += (H * .5 - cy) * tall;
         }
