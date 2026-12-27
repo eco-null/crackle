@@ -30,7 +30,7 @@ def put(b):
 
 
 # ---------- pictures ----------
-SIZE = {'floor': 2048, 'stone': 2048, 'plaster': 1024, 'beam': 1024, 'boards': 1024, 'trim': 512, 'slab': 1024, 'firebox': 2048, 'fire_logs': 2048, 'fire_embers': 1024, 'fire_grate': 1024, 'iron': 512, 'brass': 512, 'B0714QGC72': 2048, 'B071W5V75T': 1024, 'B0735VV7XT': 2048, 'B07HSG8DPR': 1024}
+SIZE = {'floor': 2048, 'stone': 2048, 'plaster': 1024, 'beam': 1024, 'boards': 1024, 'trim': 512, 'slab': 1024, 'firebox': 2048, 'fire_logs': 2048, 'fire_embers': 2048, 'fire_grate': 1024, 'iron': 512, 'brass': 512, 'B0714QGC72': 2048, 'B071W5V75T': 1024, 'B0735VV7XT': 2048, 'B07HSG8DPR': 1024}
 FINE = {'B0735VV7XT': 1024, 'floor': 2048}                                                                    # relief smaller than the colour
 srgb = lambda x: np.where(x <= .0031308, x * 12.92, 1.055 * np.clip(x, 0, 1) ** (1 / 2.4) - .055)
 linear = lambda x: np.where(x <= .04045, x / 12.92, ((x + .055) / 1.055) ** 2.4)
@@ -160,7 +160,14 @@ def corner_light(g):
     def calm(a):
         lum = a @ np.array([.2126, .7152, .0722]); top = np.sort(np.where(none, 0, lum[near]), 1)[:, -4] * 2.5 + 1e-4; a = a * np.minimum(1, top / (lum + 1e-9))[:, None]                    # a spark among dark neighbours is no light
         return np.stack([(a[:, i][near] * w).sum(1) / w.sum(1) for i in range(3)], 1)
-    even = lambda a: calm(np.stack([np.bincount(inv, a[:, i]) / n for i in range(3)], 1))[inv]
+    # wool: its corners lie buried in one another and are dark by chance; it takes what the fleece round about gets, less toward its roots
+    wool = np.isin(part, [i for i, q in enumerate(info['V_parts']) if q.startswith('sheepskin')]); W = None
+    if wool.any(): W = cKDTree(at[wool]).query(at[wool], 120, workers=3)[1]; deep = at[wool][:, 2]; deep = .5 + .5 * np.clip((deep - deep.min()) / (np.quantile(deep, .9) - deep.min()), 0, 1)
+    def calm_all(a):
+        a = calm(a)
+        if W is not None: v = a[wool]; n8 = v[W]; l = n8.sum(-1); o = np.argsort(l, 1)[:, 72:114]; a[wool] = np.take_along_axis(n8, o[..., None], 1).mean(1) * deep[:, None]
+        return a
+    even = lambda a: calm_all(np.stack([np.bincount(inv, a[:, i]) / n for i in range(3)], 1))[inv]
     sane = lambda a: a * np.minimum(1, 60 / np.maximum(a.max(1, keepdims=True), 1e-6)); get = lambda w: even(sane(np.nan_to_num(np.load(f'{SRC}/{w}_V.npy').astype(np.float64)[:, :3]))) if os.path.exists(f'{SRC}/{w}_V.npy') else np.zeros_like(g['co'], np.float64)
     S = get('S'); F = [get(f'F{i}') for i in range(3)]
     if 'glow' in g: S = S + g['glow'] * 1.8

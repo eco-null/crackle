@@ -8,7 +8,7 @@ from shell import FX, HEARTH, X0, Y1
 VIEWS = dict(away=((.12, -.98, 1.02), (-1.35, 4., .98), 46), wide=((1.55, -2.05, 1.62), (-2.0, 3.0, .85), 60), fire=((-1.9, 1.2, 1.15), (-2.5, 3.7, .95), 56), sofa=((-1.2, .2, 1.45), (-4.6, 2.2, .7), 58),
              right=((-3.2, .4, 1.5), (1.4, 2.6, 1.0), 62), back=((-2.4, 2.8, 1.5), (-.6, -2.4, .9), 66), deck=((.05, -.62, 1.36), (-.05, .1, .78), 50))
 FLAMES = [(-.16, .02), (0, .05), (.16, .01)]              # left, middle, right: where the fire burns, from the middle of the firebox
-FIRE = (1., .43, .125); LAMP = (1., .64, .345); SKY = (.13, .235, .50)
+FIRE = (1., .43, .125); LAMP = (1., .64, .345); SKY = (.13, .235, .42)
 
 
 def light(name, kind, at, energy, color, size):

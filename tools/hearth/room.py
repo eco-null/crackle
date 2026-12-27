@@ -225,7 +225,10 @@ def hearthside(m, sofa, chair, M):
         for z in (.045, .60, 1.05): rack.append(block('rack', (.012, .29, .012), (X + x, 3.985, z), iron, bevel=.002, uv=.3))
     for y in (3.84, 4.13): rack.append(block('rack', (.60, .016, .016), (X, y, .045), iron, bevel=.0025, uv=.3))
     keep([join(rack, 'rack')])
-    put(m.log_basket(), (-3.36, 3.39, HEARTH + .004), 8); put(m.fire_tools(), (-1.50, 3.46, HEARTH + .003), 18)
+    put(m.log_basket(), (-3.36, 3.39, HEARTH + .004), 8); tools = put(m.fire_tools(), (-1.50, 3.46, HEARTH + .003), 18)
+    for o in tools:                                                                         # the shovel is a bare sheet
+        for i, q in enumerate(o.data.materials):
+            if q.name.startswith('wrought_iron'): q = o.data.materials[i] = q.copy(); q.use_backface_culling = False
     top = bounds([o for o in OUT if o.name.startswith('fancy_picture')])[1].z; picture_light(M, m.brass(), FX + .02, top + .05)
     soft(m)
 
@@ -234,8 +237,9 @@ def soft(m):
     """Wool, linen and velvet, as far as they are made."""
     SOFA, CHAIR, turned = (-4.36, 1.50, 0), (-1.00, 2.36, 0), dict(sofa=90, chair=-50)
     has = lambda f: hasattr(m, f) or print('no', f, 'yet')
-    if has('throw_on_sofa'): put(m.throw_on_sofa(), SOFA, turned['sofa'])
-    if has('throw_on_chair'): put(m.throw_on_chair(), CHAIR, turned['chair'])
+    for f, at, a in (('throw_on_sofa', SOFA, turned['sofa']), ('throw_on_chair', CHAIR, turned['chair'])):
+        if has(f):
+            for o in put(getattr(m, f)(), at, a): 'fringe' in o.name or o.data.flip_normals()                     # its right side out: the page draws no backs
     if has('cushions'):
         velvet, knit, linen, leather = m.cushions(); seat = [o for o in OUT if o.name.startswith('B0714QGC72')]; back = -4.36
         for c, y, dx, yaw, lean in ((velvet, .92, -.10, 78, -20), (linen, 1.24, .02, 97, -26), (knit, 2.02, -.08, 104, -21)): put([c], (back + dx, y, drop((back + dx + .06, y), seat, 1.0) + .004), yaw, lean)

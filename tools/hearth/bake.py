@@ -197,14 +197,15 @@ def coverage(out, name, W, Hh):
 
 
 def clean(out, passes=('S', 'F0', 'F1', 'F2')):
-    import pyoidn
+    import cv2, pyoidn
     info = json.load(open(f'{out}/info.json'))
     for name in 'AB':
         for w in passes:
             f = f'{out}/{w}_{name}.npy'
             if not os.path.exists(f): continue
             v = np.load(f).astype(np.float32); Hh, W = v.shape[:2]; ok = coverage(out, name, W, Hh) & (v[..., 3] > 0); c = np.nan_to_num(v[..., :3])
-            c = np.minimum(c, 40); c = fill(c, ok); c = pyoidn.denoise(np.ascontiguousarray(c), hdr=True, filter_type='RTLightmap'); np.save(f'{out}/{w}_{name}_clean.npy', fill(np.maximum(c, 0), ok).astype(np.float16)); print('clean', w, name, W, Hh, round(float(ok.mean()), 3), flush=True)
+            c = fill(c, ok); lum = c @ np.array([.2126, .7152, .0722], np.float32); c *= np.minimum(1, (cv2.medianBlur(lum, 5) * 3.5 + 2e-3) / (lum + 1e-6))[..., None]                 # a lone bright texel is chance, not light
+            c = np.minimum(c, 60); c = pyoidn.denoise(np.ascontiguousarray(c), hdr=True, filter_type='RTLightmap'); np.save(f'{out}/{w}_{name}_clean.npy', fill(np.maximum(c, 0), ok).astype(np.float16)); print('clean', w, name, W, Hh, round(float(ok.mean()), 3), flush=True)
 
 
 def geometry(out):

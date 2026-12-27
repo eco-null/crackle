@@ -17,7 +17,7 @@ const HERE = new URL('../../assets/hearth/', import.meta.url).href, VERSION = '0
 const GRATE = new THREE.Vector3(-2.4, .36, -3.955);           // middle of the firebox floor
 const PROBE = new THREE.Vector3(-1.7, 1.25, -1.1);            // where the room's reflections are taken
 const LO = new THREE.Vector3(-5, 0, -4.2), HI = new THREE.Vector3(2, 2.9, 2.4);
-const HOLD = { firebox: .36, 'fire-logs': .22, 'fire-embers': .16, 'fire-grate': .3, 'wrought-iron': .5 };   // how much of the fire's own light the things in it show, see FRAG
+const HOLD = { firebox: .10, stone: .175, 'fire-logs': .04, 'fire-embers': .035, 'wrought-iron': .2, iron: .012 };   // how much of the fire's own light the things in it show, see FRAG
 const FLAME = .32;                                            // height of the fire's middle over the grate
 
 // ---------- the material ----------
@@ -77,6 +77,12 @@ const FRAG = `
       // the edge of a leaf stays as wide at any distance
       base.a = clamp((base.a - .42) / max(fwidth(base.a), 1e-4) + .5, 0., 1.); if (base.a < .5) discard;
     #endif
+    #ifdef SOOT
+      // years of smoke: the opening's cheeks are black with it, and a smear of it climbs the stones over the lintel
+      vec2 mouth = vec2(abs(vP.x - GRATE.x), vP.y); float rag = texture2D(map, vP.xy * vec2(.9, .45)).g * .5 - .1;
+      float smoke = smoothstep(.56, .51, mouth.x) * smoothstep(.355, .375, mouth.y) * smoothstep(1.075, 1.05, mouth.y) * smoothstep(.05, .62, mouth.y + rag) * .97;
+      smoke = max(smoke, smoothstep(.60, .10, mouth.x + rag) * smoothstep(1.03, 1.07, mouth.y) * smoothstep(1.62, 1.08, mouth.y + rag) * .62); base.rgb *= mix(vec3(1.), vec3(.10, .088, .080), smoke);
+    #endif
     vec3 g = normalize(vN), n = g, V = normalize(uEye - vP); float rough = uRough, metal = uMetal;
     #ifdef TWO
       if (dot(g, V) < 0. && !gl_FrontFacing) { g = -g; n = g; }
@@ -101,7 +107,7 @@ const FRAG = `
     #endif
     float flick = dot(sway, uSway) / max(.2, dot(sway, vec3(1.))) * uFire;
     S *= uLamps; F *= flick / 3.; float full0 = dot(F, LUM);
-    float hold = pow(1. + full0 / uHold, -.8); F *= hold; S *= hold;                         // a hand's breadth from the flames it is a thousand times brighter than across the room: held back there, as an eye or a second exposure would
+    float hold = pow(1. + full0 / uHold + dot(S, LUM) * .7, -.72); F *= hold; S *= hold;                         // a hand's breadth from the flames it is a thousand times brighter than across the room: held back there, as an eye or a second exposure would
     vec3 at = (vP - ROOM0) / (ROOM1 - ROOM0); at.z = 1. - at.z; vec3 to = GRATE - vP; float dist = length(to);
     #ifdef RELIEF
       vec3 ds = (texture(fromS, at.xzy).rgb * 255. - 128.) * (3. / 127.), df = (texture(fromF, at.xzy).rgb * 255. - 128.) * (3. / 127.);
@@ -185,7 +191,7 @@ export class HearthRoom {
   constructor(renderer, { quality = 'high', calm = () => false } = {}) {
     this.renderer = renderer; this.q = LEVELS[quality] || LEVELS.high; this.calm = calm;
     this.scene = new THREE.Scene(); this.root = new THREE.Group(); this.root.scale.setScalar(100); this.root.position.y = -TABLE * 100; this.scene.add(this.root);
-    this.ready = false; this.level = 2; this.time = 0; this.all = [];
+    this.ready = false; this.level = .8; this.time = 0; this.all = [];
     const v = (x) => ({ value: x });
     this.u = { uLo: v(new THREE.Vector3()), uSpan: v(1), uEye: v(new THREE.Vector3()), uSway: v(new THREE.Vector3(1, 1, 1)), uFire: v(1), uLamps: v(1), uTaking: v(0), uBakes: v(new THREE.Vector2(1, 1)), uSpec: v(1.35), shineS: v(null), shineF: v(null), fromS: v(null), fromF: v(null) };
   }
@@ -240,10 +246,10 @@ export class HearthRoom {
 
   material(m, kind, uv) {
     const T = this.maps, v = (x) => ({ value: x }), d = {}, small = kind === 'V', k = kind.toLowerCase();
-    if (small) d.SMALL = ''; if (m.map) d.MAP = ''; if (m.relief) { d.RELIEF = ''; d.FLIPPED = '1.'; } if (m.metalMap) d.METALMAP = ''; if (m.alpha) d.CUTOUT = ''; if (m.two || m.alpha) d.TWO = ''; if (m.coat) d.COAT = ''; if (m.glowMap) d.EMBER = '';
+    if (small) d.SMALL = ''; if (m.map) d.MAP = ''; if (m.relief) { d.RELIEF = ''; d.FLIPPED = '1.'; } if (m.metalMap) d.METALMAP = ''; if (m.alpha) d.CUTOUT = ''; if (m.two || m.alpha) d.TWO = ''; if (m.coat) d.COAT = ''; if (m.glowMap) d.EMBER = ''; if (m.name === 'stone') d.SOOT = '';
     const u = { ...this.u, uUv: v(uv), uColor: v(new THREE.Vector3(...(m.color || [1, 1, 1]))), uRough: v(m.rough ?? .6), uMetal: v(typeof m.metal === 'number' ? m.metal : 0), uBump: v(m.bump ?? 1), uCoat: v(m.coat || 0), uShine: v(m.shade || m.alpha ? .5 : 1), uHold: v(HOLD[m.name] || 1.2), uEmit: v(new THREE.Vector3(...(m.emit || [0, 0, 0])).multiplyScalar(m.emit_strength || 0)), map: v(T[m.map]), relief: v(T[m.relief]), metalMap: v(T[m.metalMap]) };
     if (m.emitMap) { d.SHINING = ''; Object.assign(u, { emitMap: v(T[m.emitMap]), uGlow: v(m.emit_strength || 1) }); }
-    if (m.glowMap) Object.assign(u, { glowMap: v(T[m.glowMap]), uGlow: v(1), uEmberTime: this.fire.clock.uEmberTime });
+    if (m.glowMap) Object.assign(u, { glowMap: v(T[m.glowMap]), uGlow: v(2.3), uEmberTime: this.fire.clock.uEmberTime });
     if (!small) Object.assign(u, { lightS: v(T[`light-${k}`]), baseS: v(this.baseMaps[`light-${k}`]), lightF: v(T[`fire-${k}`]), baseF: v(this.baseMaps[`fire-${k}`]), swayMap: v(T[`sway-${k}`]) });
     return this.own(new THREE.ShaderMaterial({ name: m.name, uniforms: u, defines: d, vertexShader: VERT, fragmentShader: FRAG, side: m.two || m.alpha ? THREE.DoubleSide : THREE.FrontSide, toneMapped: false }));
   }
@@ -282,7 +288,7 @@ export class HearthRoom {
     const calm = this.calm(); this.time += dt;
     this.u.uEye.value.copy(camera.position); this.root.worldToLocal(this.u.uEye.value);
     this.fire.update(calm ? 0 : dt); this.candles.update(calm ? 0 : dt); this.air.update(calm ? 0 : dt, this.u.uEye.value, this);
-    const L = this.fire.light; this.u.uFire.value = this.level * L.level; this.u.uSway.value.fromArray(L.weights);
+    const L = this.fire.light; this.u.uFire.value = this.level * L.level; this.u.uSway.value.fromArray(L.weights).multiplyScalar(3);
   }
 
   setSize(w, h) { this.post?.setSize(w, h); }

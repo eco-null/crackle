@@ -390,7 +390,7 @@ export const EMBER = `
     float crawl = emberNoise( p * 150. + time * vec3( .55, .35, - .45 ) ) + .6 * emberNoise( p * 310. - time * vec3( .60, .85, .40 ) );
     float T = 1235. + 290. * draught + 230. * coal + 120. * crawl + 170. * ( mask - .5 );
     float power = exp( 9.6 - 12600. / clamp( T, 850., 1650. ) ), t = clamp( ( T - 1000. ) / 600., 0., 1. );
-    vec3 c = 1. - exp( - vec3( 1., .055 + .125 * t, .003 + .018 * t ) * power * mask );
+    vec3 c = 1. - exp( - vec3( 1., .080 + .190 * t, .002 + .010 * t ) * power * mask );
     return c * ( 1. + 3. * power * mask / ( power * mask + 14. ) ) / vec3( ${SEEN.map((v) => v.toFixed(3)).join(', ')} );
   }`;
 
