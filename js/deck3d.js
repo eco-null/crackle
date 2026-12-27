@@ -2120,7 +2120,7 @@ export class Turntable {
     const failed = (e) => { console.warn('the room stays a photo:', e); if (this.liveId === id) this.onLive?.(null); };
     import('./hearth/room.js').then(({ HearthRoom }) => {
       if (this.liveId !== id) return;
-      const room = new HearthRoom(this.renderer, { quality: this.tier, calm: () => reduceMotion.matches });
+      const room = new HearthRoom(this.renderer, { quality: this.tier, calm: () => reduceMotion.matches, frugal: matchMedia('(pointer: coarse)').matches });
       this.liveTier = this.tier; this.liveComing = room;
       return room.load((part) => { if (this.liveId === id) this.onLive?.(part); }).then(() => {
         if (this.liveId !== id || room.gone) { room.dispose(); return; }
@@ -3751,6 +3751,13 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
         const o = this.gaze, back = smooth(Math.max(0, Math.min(1, (1 - this.roomZoom) / (1 - BACK)))) * k, S = this.live.overview, to = new THREE.Vector3().subVectors(target, p), far = to.length();
         to.normalize();
         const lean = this.followPointer === false || reduceMotion.matches ? 0 : k; p.addScaledVector(right, (this.pointer.x * 7 + this.sway.x * .25) * lean); p.y += (-this.pointer.y * 3 + this.sway.y * .2) * lean;
+        // a tall screen would show the deck and no fire: wide enough for both, from the deck's far edge to the hearth
+        const tall = smooth(Math.max(0, Math.min(1, (1 - W / H) / .4))) * k, F = this.live.hearth;
+        if (tall) {
+          const from = Math.atan2(F[0] * this.side - p.x, F[2] - p.z), a = from - Math.sign(F[0] * this.side) * -.09, b = Math.atan2(27 * this.side - p.x, -p.z), turn = (x) => Math.atan2(Math.sin(x), Math.cos(x)), span = turn(b - a), way = a + span / 2, up = Math.asin(to.y) * .35;
+          to.lerp(new THREE.Vector3(Math.sin(way) * Math.cos(up), Math.sin(up), Math.cos(way) * Math.cos(up)), tall).normalize();
+          this.camera.fov += (2 * Math.atan(Math.tan(Math.min(.5, Math.abs(span) / 2 + .02)) / (W / H)) * 180 / Math.PI - this.camera.fov) * tall; cx += (W / 2 - cx) * tall; cy += (H * .5 - cy) * tall;
+        }
         if (back) {
           const wide = 2 * Math.atan(Math.tan(S.fov * Math.PI / 360) * Math.max(1, Math.min(1.5, 1.45 / (W / H)))) * 180 / Math.PI;
           p.lerp(new THREE.Vector3(S.at[0] * this.side, S.at[1], S.at[2]), back); to.lerp(new THREE.Vector3((S.to[0] - S.at[0]) * this.side, S.to[1] - S.at[1], S.to[2] - S.at[2]).normalize(), back).normalize();

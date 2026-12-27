@@ -167,7 +167,7 @@ def light(out, which, spp, size, threads):
     sc.render.engine = 'CYCLES'; c = sc.cycles; c.samples = spp; c.use_adaptive_sampling = False; c.device = 'CPU'; c.max_bounces = 7; c.diffuse_bounces = 6; c.glossy_bounces = 2; c.transparent_max_bounces = 12
     c.caustics_reflective = c.caustics_refractive = False; c.sample_clamp_indirect = 6; sc.render.threads_mode = 'FIXED'; sc.render.threads = threads; c.use_auto_tile = True; c.tile_size = 2048
     b = sc.render.bake; b.use_pass_direct = b.use_pass_indirect = True; b.use_pass_color = False; b.margin = 0; b.use_clear = True
-    for name in 'ABGV':
+    for name in os.environ.get('PARTS', 'ABGV'):                                                # PARTS=BGV takes up a pass that was cut short
         t = time.time(); o = bpy.data.objects[name]; o.hide_set(False); bpy.ops.object.select_all(action='DESELECT'); o.select_set(True); bpy.context.view_layer.objects.active = o
         if name == 'V':
             a = o.data.color_attributes.new(name='bake', type='FLOAT_COLOR', domain='CORNER'); o.data.color_attributes.active_color = a; b.target = 'VERTEX_COLORS'; c.samples = max(8, round(spp * 1.5))

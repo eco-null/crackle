@@ -182,14 +182,15 @@ function gloss(renderer, source, size) {
 
 export const LEVELS = {
   high: { size: 1, probe: 256, samples: 4, bloom: 6, lens: 40, scale: 1, aniso: 12 },
-  balanced: { size: 1, probe: 128, samples: 4, bloom: 5, lens: 26, scale: .85, aniso: 6 },
+  balanced: { size: 1, cap: 1024, probe: 128, samples: 4, bloom: 5, lens: 26, scale: .85, aniso: 6 },
   low: { size: .5, probe: 128, samples: 2, bloom: 4, lens: 14, scale: .7, aniso: 2 },
 };
 
 // ---------- the room ----------
 export class HearthRoom {
-  constructor(renderer, { quality = 'high', calm = () => false } = {}) {
-    this.renderer = renderer; this.q = LEVELS[quality] || LEVELS.high; this.calm = calm;
+  // frugal: a phone, whose graphics share its memory: pictures at half their size
+  constructor(renderer, { quality = 'high', calm = () => false, frugal = false } = {}) {
+    this.renderer = renderer; this.quality = LEVELS[quality] ? quality : 'high'; this.q = { ...LEVELS[this.quality], ...frugal && { size: .5 } }; this.calm = calm;
     this.scene = new THREE.Scene(); this.root = new THREE.Group(); this.root.scale.setScalar(100); this.root.position.y = -TABLE * 100; this.scene.add(this.root);
     this.ready = false; this.level = .8; this.time = 0; this.all = [];
     const v = (x) => ({ value: x });
@@ -207,14 +208,15 @@ export class HearthRoom {
   async load(onPart) {
     let done = 0, total = 1; const step = () => onPart?.(Math.min(1, ++done / total));
     const get = async (name) => { const r = await fetch(`${HERE}${name}?v=${VERSION}`); if (!r.ok) throw new Error(`${name}: ${r.status}`); return r; };
-    const raw = await (await get('room.bin')).arrayBuffer(), size = new DataView(raw).getUint32(4, true), head = this.head = JSON.parse(new TextDecoder().decode(new Uint8Array(raw, 8, size))), part = ([at, n]) => new Uint8Array(raw, 8 + size + at, n);
+    const raw = (await inflate(await (await get('room.bin')).arrayBuffer())).buffer, size = new DataView(raw).getUint32(4, true), head = this.head = JSON.parse(new TextDecoder().decode(new Uint8Array(raw, 8, size))), part = ([at, n]) => new Uint8Array(raw, 8 + size + at, n);
     await MeshoptDecoder.ready;
     const names = new Set(head.materials.flatMap((m) => [m.map, m.relief, m.metalMap, m.glowMap, m.emitMap]).filter(Boolean)), maps = {};
     for (const k of ['light-a', 'light-b', 'fire-a', 'fire-b', 'sway-a', 'sway-b', 'outside']) names.add(k);
     total = names.size + 2; step();
     const picture = async (name) => {
       const light = /^(light|fire|sway)-/.test(name), blob = await (await get(`${name}.webp`)).blob(), how = { premultiplyAlpha: 'none', colorSpaceConversion: 'none' }; let bm = await createImageBitmap(blob, how);
-      if (this.q.size < 1 && !light && bm.width > 256) { const half = await createImageBitmap(bm, { ...how, resizeWidth: bm.width >> 1, resizeHeight: bm.height >> 1, resizeQuality: 'high' }); bm.close(); bm = half; }
+      const long = Math.max(bm.width, bm.height), k = light || long <= 256 ? 1 : this.q.size < 1 ? .5 : long > this.q.cap && !/^(fire|stone|floor)/.test(name) ? this.q.cap / long : 1;
+      if (k < 1) { const less = await createImageBitmap(bm, { ...how, resizeWidth: Math.round(bm.width * k), resizeHeight: Math.round(bm.height * k), resizeQuality: 'high' }); bm.close(); bm = less; }
       const t = this.own(new THREE.Texture(bm)); t.flipY = false; t.premultiplyAlpha = false; t.needsUpdate = true;
       if (!light) { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = Math.min(this.q.aniso, this.renderer.capabilities.getMaxAnisotropy()); if (!/-[nmg]$/.test(name)) t.colorSpace = THREE.SRGBColorSpace; } else { t.generateMipmaps = false; t.minFilter = THREE.LinearFilter; }
       maps[name] = t; step();
@@ -225,7 +227,7 @@ export class HearthRoom {
     for (const [name, m] of Object.entries(head.maps)) { const t = this.own(new THREE.DataTexture(new Uint16Array((await inflate(part(m.base))).buffer), m.w, m.h, THREE.RGBAFormat, THREE.HalfFloatType)); t.minFilter = t.magFilter = THREE.LinearFilter; t.needsUpdate = true; base[name] = t; }
     for (const [i, key] of [[0, 'fromS'], [1, 'fromF']]) { const [x, y, z] = head.grid, t = this.own(new THREE.Data3DTexture(await inflate(part(head.gridData[i])), x, y, z)); t.minFilter = t.magFilter = THREE.LinearFilter; t.unpackAlignment = 1; t.needsUpdate = true; this.u[key].value = t; }
     this.u.uLo.value.fromArray(head.lo); this.u.uSpan.value = head.span; this.maps = maps; this.baseMaps = base;
-    this.fire = new Fire(this.renderer, { quality: Object.keys(LEVELS).find((k) => LEVELS[k] === this.q) });
+    this.fire = new Fire(this.renderer, { quality: this.quality });
     // the meshes, one to a material and atlas
     this.solid = new THREE.Group(); this.root.add(this.solid); this.dark = this.own(new THREE.DataTexture(new Uint8Array(4), 1, 1)); this.dark.needsUpdate = true;
     for (const m of head.meshes) {
@@ -278,6 +280,7 @@ export class HearthRoom {
   // after a lost context: the pictures come back by themselves, what was drawn does not
   restore() { if (this.ready) { this.fire.reset(); this.reflect(); } }
   get flicker() { return this.fire?.light.level ?? 1; }
+  hearth = [-240, 6, -395];                                                  // the middle of the fire, in the deck's centimetres
   overview = { at: [155, 88, 205], to: [-200, 11, -300], fov: 58 };          // the whole room, from its corner (the deck's centimetres)
 
   // side: -1 lays the room out mirrored, for a panel on the right

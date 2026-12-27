@@ -1,6 +1,6 @@
 """Turns the baked room into what the page loads: python pack.py DIR ASSETS [scale]
 
-ASSETS/room.bin      a JSON head and the meshes (quantized, meshopt), the coarse light grid and the lightmaps' base
+ASSETS/room.bin      deflated: a JSON head and the meshes (quantized, meshopt), the coarse light grid and the lightmaps' base
 ASSETS/*.webp        the materials' pictures, and the lightmaps' detail
 
 A lightmap has to hold a fire and the far end of a dark ceiling. Its light is the product of a small half-float picture and a full-size
@@ -42,10 +42,15 @@ def load(p, size, mode='RGB'):
     im = im.convert(mode); w, h = im.size; k = size / max(w, h)
     return im if k >= 1 else im.resize((max(4, round(w * k)), max(4, round(h * k))), Image.LANCZOS)
 
+kept = {}
 def save(name, im, q):
-    im.save(f'{OUT}/{name}.webp', quality=q, method=6, exact=True, use_sharp_yuv=True) if im.mode == 'RGB' else im.save(f'{OUT}/{name}.webp', quality=q, method=6, exact=True, alpha_quality=80); return name
+    """Writes a picture, unless the same one is there already under another name."""
+    h = hashlib.md5(im.tobytes() + str((im.size, im.mode, q)).encode()).digest()
+    if h in kept: return kept[h]
+    kept[h] = name; im.save(f'{OUT}/{name}.webp', quality=q, method=6, exact=True, use_sharp_yuv=True) if im.mode == 'RGB' else im.save(f'{OUT}/{name}.webp', quality=q, method=6, exact=True, alpha_quality=80); return name
 
-def picture(m, base, size, size_of=''):
+RICH = ('fire', 'wrought', 'library', 'wool', 'fleece', 'willow', 'cushion', 'curtain', 'mud', 'bark', 'candle')             # small things whose relief is seen up close
+def picture(m, base, size, size_of='', small=False):
     """The material's pictures: colour (its tint in it), and relief x, relief y, roughness in one."""
     key = json.dumps([m['color'], m['tint'], m['alpha'], m['normal'], m['rough'], m['metal'], size])
     if key in made: return made[key]
@@ -57,11 +62,12 @@ def picture(m, base, size, size_of=''):
             a = np.asarray(im).astype(np.float32) / 255; a[..., :3] = srgb(linear(a[..., :3]) * np.array(m['tint'], np.float32)); im = Image.fromarray((np.clip(a, 0, 1) * 255 + .5).astype(np.uint8), im.mode)
         r['map'] = save(base, im, 84)
     if m['normal'] or isinstance(m['rough'], list):
-        ref = load(m['normal'] or m['rough'][0], min(size, FINE.get(size_of, size))); n = np.asarray(ref).astype(np.float32) / 255
+        ref = load(m['normal'] or m['rough'][0], min(size, FINE.get(size_of, size), 256 if small and not base.startswith(RICH) else 4096)); n = np.asarray(ref).astype(np.float32) / 255
         if not m['normal']: n = np.stack([np.full(n.shape[:2], .5)] * 2 + [n[..., 0]], -1)
         if isinstance(m['rough'], list): g = load(m['rough'][0], size).resize(ref.size, Image.LANCZOS); rough = np.asarray(g)[..., 'RGB'.index(m['rough'][1])].astype(np.float32) / 255
         else: rough = np.full(n.shape[:2], m['rough'])
-        r['relief'] = save(base + '-n', Image.fromarray((np.clip(np.stack([n[..., 0], n[..., 1], rough], -1), 0, 1) * 255 + .5).astype(np.uint8)), 86)
+        if n[..., :2].std((0, 1)).max() < .006 and rough.std() < .012: r['rough'] = round(float(rough.mean()), 3)           # flat: a figure says as much
+        else: r['relief'] = save(base + '-n', Image.fromarray((np.clip(np.stack([n[..., 0], n[..., 1], rough], -1), 0, 1) * 255 + .5).astype(np.uint8)), 80 if ref.width > 1024 else 85)
     if isinstance(m['metal'], list):
         g = np.asarray(load(m['metal'][0], 512))[..., 'RGB'.index(m['metal'][1])]
         if g.std() < 3: r['metal'] = round(float(g.mean()) / 255, 3)
@@ -77,14 +83,14 @@ def material(name, small, parts):
     shade = any('.shade' in p for p in parts); key = json.dumps([m, shade])
     if key in names: return names[key]
     if any(x['name'] == clean for x in head['materials']): clean += f'-{len(head["materials"])}'
-    d = dict(name=clean, **picture(m, clean, size, next((k for k in FINE if k in clean or k.lower() in clean), '')))
+    d = dict(name=clean, **picture(m, clean, size, next((k for k in FINE if k in clean or k.lower() in clean), ''), small))
     if 'map' not in d: d['color'] = [round(x, 4) for x in m['color']]
-    if 'relief' not in d: d['rough'] = round(m['rough'], 3) if not isinstance(m['rough'], list) else .6
+    if 'relief' not in d and 'rough' not in d: d['rough'] = round(m['rough'], 3) if not isinstance(m['rough'], list) else .6
     if 'metal' not in d and not isinstance(m['metal'], list) and m['metal']: d['metal'] = round(m['metal'], 3)
     for k in ('alpha', 'two', 'coat', 'sheen', 'transmission', 'emit', 'emit_strength'):
         if m.get(k): d[k] = m[k]
     if isinstance(m.get('emit'), str): d['emitMap'] = save(clean + '-e', load(m['emit'], size), 84); del d['emit']
-    if m.get('glow'): d['glowMap'] = save(clean + '-g', load(m['glow'], size, 'L').convert('RGB'), 82)
+    if m.get('glow'): d['glowMap'] = save(clean + '-g', load(m['glow'], 1024, 'L').convert('RGB'), 82)
     if m['bump'] != 1: d['bump'] = round(m['bump'], 2)
     if shade: d['shade'] = 1
     head['materials'].append(d); names[key] = len(head['materials']) - 1; return names[key]
@@ -193,8 +199,8 @@ if __name__ == '__main__':
     g = dict(np.load(f'{SRC}/geo_V.npz')); mesh('V', g, corner_light(g)); maps(); grid(); head.update(lo=LO.tolist(), span=SPAN)
     for k in ('lamps', 'candles', 'steam'): head[k] = info.get(k, [])
     j = json.dumps(head, separators=(',', ':')).encode(); j += b' ' * (-len(j) % 4)
-    open(f'{OUT}/room.bin', 'wb').write(np.uint32([0x48545248, len(j)]).tobytes() + j + b''.join(blob)); tot = sum(os.path.getsize(f'{OUT}/{f}') for f in os.listdir(OUT))
-    print('materials', len(head['materials']), 'draws', len(head['meshes']), 'room.bin', round((pos + len(j)) / 1e6, 2), 'MB, all', round(tot / 1e6, 2), 'MB')
+    open(f'{OUT}/room.bin', 'wb').write(zlib.compress(np.uint32([0x48545248, len(j)]).tobytes() + j + b''.join(blob), 9)); tot = sum(os.path.getsize(f'{OUT}/{f}') for f in os.listdir(OUT))
+    print('materials', len(head['materials']), 'draws', len(head['meshes']), 'room.bin', round(os.path.getsize(f'{OUT}/room.bin') / 1e6, 2), 'MB, all', round(tot / 1e6, 2), 'MB')
     for f in sorted(os.listdir(OUT), key=lambda f: -os.path.getsize(f'{OUT}/{f}'))[:14]: print('  ', f, round(os.path.getsize(f'{OUT}/{f}') / 1e3), 'kB')
     js = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'js', 'hearth', 'room.js')
     if os.path.realpath(OUT) == os.path.realpath(os.path.join(os.path.dirname(js), '..', '..', 'assets', 'hearth')):
