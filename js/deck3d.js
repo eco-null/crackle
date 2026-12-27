@@ -2079,7 +2079,7 @@ export class Turntable {
   // own (its lens and its light are wider than the deck's), and laid under the deck here with its depth, so that a lamp can stand before the
   // plinth and the plinth before the fire. Its photo stands in until it has arrived, and for whoever it does not reach.
   buildBackdrop() {
-    const u = this.backU = { tRoom: { value: null }, tBloom: { value: null }, tDepth: { value: null }, uShow: { value: 0 }, uVeil: { value: new THREE.Vector3() }, uSide: { value: 1 }, uExposure: { value: 1.25 }, uTint: { value: new THREE.Vector4() } };
+    const u = this.backU = { tRoom: { value: null }, tBloom: { value: null }, tDepth: { value: null }, uShow: { value: 0 }, uVeil: { value: new THREE.Vector3() }, uSide: { value: 1 }, uExposure: { value: 2.6 }, uTint: { value: new THREE.Vector4() } };
     this.backdrop = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({
       uniforms: u, depthFunc: THREE.AlwaysDepth, blending: THREE.NoBlending,
       vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0., 1.); }',
@@ -2087,7 +2087,7 @@ export class Turntable {
         void main() {
           vec3 c = mix(texture2D(tRoom, vUv).rgb, texture2D(tBloom, vUv).rgb, .055) * uExposure;
           // balanced for a room lit by lamps and fire, as a camera is: not all the way, it is still evening
-          c *= vec3(.93, 1., 1.30); c = mix(vec3(dot(c, vec3(.2126, .7152, .0722))), c, .90);
+          c *= vec3(.95, 1., 1.17); c = mix(vec3(dot(c, vec3(.2126, .7152, .0722))), c, .90);
           vec2 q = vUv - .5; c *= 1. - .34 * smoothstep(.25, .95, dot(q, q) * 2.);
           gl_FragColor = vec4(max(c, vec3(0.)), 1.);
           #include <tonemapping_fragment>
@@ -2116,6 +2116,7 @@ export class Turntable {
     if (!id) return;                                               // faded out and let go in stepLive
     this.liveGoing?.dispose(); this.liveGoing = null;
     if (this.live) { this.live.dispose(); this.live = null; this.liveIn = 0; }
+    if (navigator.connection?.saveData) return;                    // some megabytes: whoever saves data keeps the photo
     const failed = (e) => { console.warn('the room stays a photo:', e); if (this.liveId === id) this.onLive?.(null); };
     import('./hearth/room.js').then(({ HearthRoom }) => {
       if (this.liveId !== id) return;

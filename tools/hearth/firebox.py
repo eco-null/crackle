@@ -52,14 +52,14 @@ def pictures(back):
     crack = np.exp(-(np.abs(noise(X + own[..., 4] * 5, Y * 1.3, .085, 12, 3)) / .012) ** 2) * (own[..., 4] > .62) * body
     H = body * (.0052 + .0022 * (own[..., 5] - .5)) - spall * .0028 * body - crack * .0016 + .00055 * grit + .00022 * fine + (1 - body) * .0009 * noise(X, Y, .009, 14, 3) + by * (own[..., 1] - .5) * .03 * body
     lin = lambda *c: np.array(c, 'f4')
-    buff, red, dark = lin(.37, .235, .135), lin(.285, .125, .066), lin(.15, .075, .048); t = own[..., 2:3]; c = np.where(t < .5, buff + (red - buff) * (t * 2), red + (dark - red) * (t * 2 - 1) * .8)
-    c = c * (1 + .16 * broad[..., None] + .13 * grit[..., None] + .06 * fine[..., None]); c = c + (lin(.44, .29, .17) - c) * (spall * .55)[..., None]; mortar = lin(.235, .195, .155) * (1 + .2 * grit[..., None]); c = mortar + (c - mortar) * body[..., None]; c *= (1 - .6 * crack)[..., None]
+    buff, red, dark = lin(.225, .150, .098), lin(.170, .090, .058), lin(.095, .057, .042); t = own[..., 2:3]; c = np.where(t < .5, buff + (red - buff) * (t * 2), red + (dark - red) * (t * 2 - 1) * .8)
+    c = c * (1 + .16 * broad[..., None] + .13 * grit[..., None] + .06 * fine[..., None]); c = c + (lin(.26, .18, .12) - c) * (spall * .55)[..., None]; mortar = lin(.130, .110, .092) * (1 + .2 * grit[..., None]); c = mortar + (c - mortar) * body[..., None]; c *= (1 - .6 * crack)[..., None]
     # soot: thickest over the flames and up the throat, gone where they lick the back
     u = X - W / 2; ragged = .10 * noise(X, Y, .16, 21, 5) + .035 * noise(X, Y * .5, .03, 22, 4); reach = np.abs(u) / (.30 + .62 * np.clip(Z, 0, 1))
     soot = smooth(.10, .36, Z + ragged - .18 * np.clip(reach - .75, 0, 2)); soot = np.maximum(soot, .60 * smooth(.02, .16, Z + ragged) * smooth(1.35, .5, reach)); soot = np.maximum(soot, smooth(.52, .74, Z + ragged * .7))
-    clean = smooth(1., .45, np.hypot(u / .23, (Z - .155) / .150) + ragged * 1.8); soot = soot * (1 - .88 * clean) * (.80 + .20 * own[..., 0]); soot = np.maximum(soot, .25 + .10 * broad)
-    scorched = lin(.52, .40, .285); c = c + (scorched * (1 + .15 * grit[..., None]) - c) * (clean * .55 * body)[..., None]
-    c *= np.exp(-3.3 * np.clip(soot, 0, 1) ** 1.25)[..., None]; c += lin(.0085, .0075, .0068) * soot[..., None] * (1 + .5 * grit[..., None])
+    clean = smooth(1., .45, np.hypot(u / .23, (Z - .155) / .150) + ragged * 1.8); soot = soot * (1 - .88 * clean) * (.80 + .20 * own[..., 0]); soot = np.maximum(soot, .34 + .16 * broad)
+    scorched = lin(.235, .190, .150); c = c + (scorched * (1 + .15 * grit[..., None]) - c) * (clean * .55 * body)[..., None]
+    c *= np.exp(-3.9 * np.clip(soot, 0, 1) ** 1.2)[..., None]; c += lin(.0085, .0075, .0068) * soot[..., None] * (1 + .5 * grit[..., None])
     # the floor: old ash rubbed into the bricks, darker toward the cheeks
     ash = np.where(wall, smooth(.09, .0, Z + .4 * ragged) * .5, smooth(-.9, .5, noise(X, Y, .09, 31, 4) + .35)); c = c + (lin(.150, .138, .126) * (1 + .22 * grit[..., None]) - c) * (ash * np.where(wall, .6, .72))[..., None]; H += np.where(wall, 0, ash * .0016)
     rough = np.clip(.90 - .10 * soot * (grit > .2) + .03 * fine, .5, 1)

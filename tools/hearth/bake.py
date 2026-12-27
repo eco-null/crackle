@@ -118,7 +118,7 @@ def prep(blend, out, size):
     bpy.ops.wm.open_mainfile(filepath=blend); os.makedirs(out, exist_ok=True); sc = bpy.context.scene; info = {}
     for o in [o for o in bpy.data.objects if o.type == 'MESH' and o.get('bake') in ('map', 'vert')]: triangulate(o)
     ours = [o for o in bpy.data.objects if o.get('bake') in ('map', 'vert')]; leafy = lambda o: any(m and not m.use_backface_culling or m and 'leaves' in m.name for m in o.data.materials)
-    unseen([o for o in ours if not leafy(o)], [o for o in ours if not leafy(o)])
+    unseen([o for o in ours if not leafy(o) and not o.name.startswith(('firebox', 'fire_'))], [o for o in ours if not leafy(o)])           # one may put one's head into the fireplace
     for o in ours:
         if 'hidden' not in o.data.attributes: o.data.attributes.new('hidden', 'INT', 'FACE')
     for name in 'AB':
@@ -170,7 +170,7 @@ def light(out, which, spp, size, threads):
     for name in 'ABGV':
         t = time.time(); o = bpy.data.objects[name]; o.hide_set(False); bpy.ops.object.select_all(action='DESELECT'); o.select_set(True); bpy.context.view_layer.objects.active = o
         if name == 'V':
-            a = o.data.color_attributes.new(name='bake', type='FLOAT_COLOR', domain='CORNER'); o.data.color_attributes.active_color = a; b.target = 'VERTEX_COLORS'; c.samples = spp * 3
+            a = o.data.color_attributes.new(name='bake', type='FLOAT_COLOR', domain='CORNER'); o.data.color_attributes.active_color = a; b.target = 'VERTEX_COLORS'; c.samples = max(8, round(spp * 1.5))
             bpy.ops.object.bake(type='DIFFUSE'); v = np.empty(len(a.data) * 4, np.float32); a.data.foreach_get('color', v); np.save(f'{out}/{which}_V.npy', v.reshape(-1, 4)[:, :3].astype(np.float16))
         else:
             W, Hh = info[name]

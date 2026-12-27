@@ -17,7 +17,7 @@
 import * as THREE from 'three';
 
 // exposure times white balance, as in deck3d's backdrop
-export const SEEN = [2.6 * .93, 2.6, 2.6 * 1.30];
+export const SEEN = [2.6 * .95, 2.6, 2.6 * 1.17];
 
 // ---------- chance ----------
 // Smooth wandering between -1 and 1 that never repeats: a sine, or a few of them, is heard as a sine.
@@ -79,12 +79,12 @@ function noise() {
 // the card swings out to pass in front of a log.
 const PLAN = [
   { x: -.085, y: .125, z: -.052, w: .38, at: [[-.085, .034, .92], [.000, .046, 1.06], [.088, .034, .90]], lean: .05, belly: 0, moods: .28 },
-  { x: .110, y: .125, z: -.048, w: .38, at: [[-.080, .030, .84], [.004, .042, 1.02], [.084, .032, .86]], lean: .05, belly: 0, moods: .30 },
-  { x: .010, y: .135, z: .056, w: .30, at: [[-.074, .022, .66], [.000, .030, .82], [.070, .022, .64]], lean: .05, belly: 0, moods: .42 },
+  { x: .110, y: .125, z: -.048, w: .38, at: [[-.080, .030, .84], [.004, .042, .96], [.084, .032, .86]], lean: .05, belly: 0, moods: .30 },
   { x: -.225, y: .120, z: -.040, w: .30, at: [[-.050, .018, .62], [.006, .026, .78], [.062, .022, .70]], lean: .05, belly: 0, moods: .42 },
   { x: .235, y: .110, z: .010, w: .30, at: [[-.060, .020, .64], [-.004, .024, .78], [.048, .016, .58]], lean: .04, belly: 0, moods: .42 },
+  { x: -.020, y: .088, z: .158, w: .26, at: [[-.088, .0125, .47], [-.034, .0080, .33], [.081, .0105, .43]], lean: .05, belly: .036, moods: .85 },
+  { x: .010, y: .135, z: .056, w: .30, at: [[-.074, .022, .66], [.000, .030, .82], [.070, .022, .64]], lean: .05, belly: 0, moods: .42 },
   { x: .020, y: .140, z: -.112, w: .44, at: [[-.120, .034, .80], [.004, .044, .90], [.118, .034, .78]], lean: .04, belly: 0, moods: .34 },
-  { x: -.020, y: .088, z: .158, w: .26, at: [[-.078, .0100, .40], [.010, .0140, .50], [.086, .0095, .38]], lean: .05, belly: .036, moods: .85 },
 ];
 const BURNERS = 3;
 
@@ -99,7 +99,7 @@ const LOGS = [
 const GRID = {
   high: { tongues: 7, cells: 64, gas: 3, film: 1, relax: 10, taps: 6 },
   balanced: { tongues: 6, cells: 48, gas: 3, film: 1, relax: 8, taps: 5 },
-  low: { tongues: 4, cells: 36, gas: 2, film: 1.25, relax: 8, taps: 4 },
+  low: { tongues: 5, cells: 36, gas: 2, film: 1.25, relax: 8, taps: 4 },
 };
 const STEP = 1 / 60;                                                 // the simulation's own clock; the film pass fills in the rest of a frame
 const AGE = 1000;                                                    // seconds after which the shaders' clock starts over: every rate below is a multiple of 1 / AGE tiles a second, so nobody
@@ -254,7 +254,7 @@ const SENSOR = `
   uniform vec3 uSeen;
   vec3 sensor( vec3 c ) {
     float e = max( c.r, c.b ), e3 = e * e * e;
-    c = ( 1. - exp( - c ) ) * ( 1. + 10. * e3 / ( e3 + 3400. ) * vec3( .6, .53, .42 ) );
+    c = ( 1. - exp( - c ) ) * ( 1. + 10. * e3 / ( e3 + 3400. ) * vec3( .6, .52, .44 ) );
     return max( mix( vec3( dot( c, vec3( .2126, .7152, .0722 ) ) ), c, 1.11 ), 0. ) / uSeen;          // the page takes a tenth of the colour out
   }`;
 
@@ -273,10 +273,10 @@ const FILM = `${PASS_HEAD}${GAS}${SENSOR}
     float clear = smoothstep( .30, .95, deep ) * ( 1. - smoothstep( .08, .30, age ) );
     float body = ( 1. - exp( - 9. * deep ) ) * soot * ( 1. - .72 * clear );
     float t = clamp( ( T - 1500. ) / 700., 0., 1. );
-    vec3 c = vec3( 1., .146 + .044 * t, .001 + .055 * t * t * t * t * t ) * body * power;
+    vec3 c = vec3( 1., .144 + .036 * t, .001 + .055 * t * t * t * t * t ) * body * power;
     // where the gas has only just caught there is no soot yet: a thin blue skin
     float skin = smoothstep( .5 * LEAN, LEAN, gas.x ) * ( 1. - smoothstep( LEAN, 2.2 * LEAN, gas.x ) ) * exp( - age * 40. ) * ( 1. - smoothstep( .06, .17, p.y ) );
-    return c * uGain + vec3( .010, .032, .115 ) * skin;
+    return c * uGain + vec3( .005, .017, .055 ) * skin;
   }
   void main() {
     vec2 v = texture( uFlow, vUv ).xy / size(), way = v * ( uLate + uShutter );
@@ -518,7 +518,8 @@ export class Fire {
 
   #buildCards() {
     const n = this.plan.length, rows = 14, cols = 4, geo = new THREE.BufferGeometry(), pos = [], foot = [], bend = [], index = [];
-    this.plan.forEach((p, i) => {
+    // from the back to the front, so that the nearer flame covers the farther one
+    this.plan.map((p, i) => [p, i]).sort((a, b) => a[0].z - b[0].z).forEach(([p, i]) => {
       const first = pos.length / 3;
       for (let y = 0; y <= rows; y++) for (let x = 0; x <= cols; x++) {
         pos.push(x / cols - .5, y / rows, 0); foot.push(p.x, p.y, p.z, p.w); bend.push(i, p.lean, p.belly, 1 / n);
@@ -579,7 +580,7 @@ export class Fire {
     for (let i = 0, id = 0; i < this.plan.length; i++) {
       const p = this.plan[i], own = p.moods * (.62 * wander(t * .21, 100 + i) + .38 * wander(t * .55, 200 + i)), drift = p.w * .07 * wander(t * .17, 700 + i);
       for (let k = 0; k < BURNERS; k++, id++) {
-        const at = p.at[k], v = Math.max(0, this.vigor * at[2] * (1.08 + 1.3 * own + .38 * wander(t * .9, 300 + id) + .22 * wander(t * 3.1, 400 + id)) + this.puff[i]);
+        const at = p.at[k], v = Math.max(0, this.vigor * at[2] * (1.08 + 1.3 * own + (.36 + .8 * p.moods ** 3) * wander(t * .9, 300 + id) + .22 * wander(t * 3.1, 400 + id)) + this.puff[i]);
         B[id].set(at[0] + drift + .012 * wander(t * .5, 500 + id), .022, at[1] * (1 + .25 * wander(t * .8, 600 + id)), v);
         const light = Math.max(0, v - .1) * at[1], side = clamp((p.x + at[0]) / .2, -1, 1);
         raw += light; share[side < 0 ? 0 : 2] += light * Math.abs(side); share[1] += light * (1 - Math.abs(side));

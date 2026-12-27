@@ -39,7 +39,7 @@ Each room photo also lights the deck. The photo becomes the reflection environme
 - 3 control layouts: classic (speed buttons in a front row), studio (speeds and a long pitch fader under the right hand, a big volume dial behind the platter) and minimal (a round start button, a rotary speed selector and one large dial).
 - 4 hardware finishes, set separately from the body: silver, black, brass, gunmetal.
 - 9 pressings: black, smoke, oxblood, amber, cream, marble, splatter, cover-coloured, picture disc.
-- 18 rooms: plain, morning, japandi, sunroom, coast, snow cabin, loft, concrete, seventies, desert, rain, reading nook, library, listening room, late bar, fireplace, city night, neon.
+- 19 rooms: plain, morning, japandi, sunroom, coast, snow cabin, loft, concrete, seventies, desert, rain, reading nook, library, listening room, late bar, fireside, fireplace, city night, neon.
 
 Settings open beside the deck, not over it, so you see every change as you make it. The controls can stand on the left or the right; the room turns round with them.
 
@@ -52,6 +52,16 @@ Scroll out, or press O, and the camera steps back until the turntable stands in 
 The shade under and around the deck is worked out from the room itself. With a window behind it the shadow falls toward you, beside a lamp it falls away from the lamp, and under a skylight it gathers round the feet.
 
 <img src="docs/rooms.webp" alt="Four rooms: natural oak on the coast, rosewood in the seventies room, smoked oak in the concrete room, cream lacquer above the city at night" width="100%">
+
+**A room you can look around in**
+
+Fireside is not a photo. It is a whole room at real size: a stone chimney with a log fire, a leather sofa, bookcases, a record collection, snow outside the window. The turntable stands on a console in the middle of it.
+
+<img src="docs/fireside.webp" alt="The turntable on its console in the fireside room, a log fire burning in a stone chimney behind it" width="100%">
+
+Step back (O), then drag to look around and scroll out to see all of it. The fire is alive: every tongue of flame is a small gas simulation, the coals breathe, and the light it throws was traced from three places in the grate, so every shadow in the room moves with the flames.
+
+<img src="docs/fire.webp" alt="The log fire up close: flames between charred logs, glowing coals under the iron grate, sooty brick behind" width="100%">
 
 **Focus mode**
 
@@ -150,6 +160,7 @@ Search uses public [Piped](https://github.com/TeamPiped/Piped) mirrors, which ar
 
 - **three.js 0.170** from jsDelivr, no bundler. Physically based materials: turned and brushed metal with anisotropic highlights, real knurling, powder coat, clear-coated lacquer, record grooves computed in the shader. The hardware reflects the deck it stands on, and the lacquer and the vinyl reflect the hardware (planar reflections, redrawn only when they no longer fit and moved along with the camera in between). Change the room and its light comes up in every reflection while the photo fades in. Close up the lens has a shallow depth of field, focused on the stylus.
 - **Light that lands:** one key light, with the room's sun where there is one. Shadows start sharp where a part stands and open up with the distance they fall (variance soft shadow maps). In its room, metal and lacquer mirror the table and the deck's top as they are lit at that spot, leaf shadows included. The rest comes from the room's picture and is held back wherever a part covers the sky, from a shade map of the deck, analytic shading between the tonearm's parts and ground-truth ambient occlusion on screen. What reaches the table is traced: a thousand rays from every point of it into the room's picture, once per room. Tone mapping happens before the multisampled edges are averaged.
+- **A room in real time:** 7 by 6.6 metres, modelled in Blender and lit once by path tracing: one set of lightmaps for the lamps and the dusk, one for the fire, and a map of how the fire's light shifts as it moves. The page adds what follows the eye: relief, reflections from two blurred cube maps, the fire itself mirrored in floor and brass, depth of field, bloom. Room and deck share one depth buffer, so a lamp can stand in front of the plinth and the plinth in front of the fire.
 - **Real scale in centimetres:** 12" record, 23 cm tonearm with 22° offset, lead-in at 14.75 cm, run-out at 6.4 cm.
 - **Motion:** quintic minimum-jerk arm travel, hydraulic cue descent, torque-limited platter, critically damped springs for knobs, faders and lid.
 - **Adaptive quality:** three tiers picked from the device; if frames run late the resolution drops, then the tier, and both come back when there is room. Shaders compile in the background before the first frame, so the page never freezes.
@@ -160,6 +171,8 @@ css/app.css       layout, glass, themes
 js/deck3d.js      the 3D turntable: model, materials, lighting, motion
 js/app.js         state, search, panels, keys
 js/materials.js   bodies, pressings, hardware, rooms
+js/hearth/        the fireside room: room.js draws it, fire.js burns, air.js is what hangs in the air
+tools/hearth/     how that room was modelled, lit and packed (Blender, Python); not needed to run
 js/sources/       spotify.js, youtube.js, local.js
 js/lyrics.js      LRCLIB lookup
 js/surface.js     needle drop and surface noise
@@ -169,6 +182,7 @@ js/surface.js     needle drop and surface noise
 
 - Room photos and the wenge, smoked oak, rosewood and marble textures were generated for this project with Codex.
 - Wood scans and the studio HDRI: [Poly Haven](https://polyhaven.com) (CC0), loaded from its CDN.
+- Fireside room: furniture and lamps from [Amazon Berkeley Objects](https://amazon-berkeley-objects.s3.amazonaws.com/index.html) (CC BY 4.0, © Amazon.com; Collins et al., CVPR 2022; meshes thinned, textures scaled, lampshades cut free), plants, ornaments, stone, wood and plaster from [Poly Haven](https://polyhaven.com) (CC0). The fire, logs, books, sleeves, hi-fi and textiles were made for it. Its light was baked with Blender's Cycles and cleaned with Intel Open Image Denoise.
 - Record grooves, label paper, strobe dots and knurling are generated in code.
 - Lyrics: [LRCLIB](https://lrclib.net). Previews: iTunes Search API.
 

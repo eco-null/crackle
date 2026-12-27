@@ -212,7 +212,7 @@ def chimney(M):
                 y = start[m].y + (BREAST + W - start[m].y) * t
                 row.append(bm.verts.new((start[m].x + side * DEEP * .8 * (h - R(S[i] / T, z / T)) * min(1, t * 3), y, z)))
             for m in range(len(row) - 1):
-                q = [prev[m], prev[m + 1], row[m + 1], row[m]] if side > 0 else [prev[m], row[m], row[m + 1], prev[m + 1]]
+                q = [prev[m], row[m], row[m + 1], prev[m + 1]] if side > 0 else [prev[m], prev[m + 1], row[m + 1], row[m]]
                 f = bm.faces.new(q)
                 for l in f.loops: l[uvl].uv = ((S[i] + side * (l.vert.co.y - BREAST)) / T, l.vert.co.z / T)
             prev = row
@@ -221,7 +221,12 @@ def chimney(M):
     for p in st.data.polygons: p.use_smooth = True
     out.append(st)
     # iron lintel under the stones, an oak mantel above
-    out.append(block('lintel', (OPEN_W + .22, .125, .035), (FX, BREAST + .05, top + .012), M['iron'], bevel=.003, uv=.5))
+    bar = [block('lintel', (OPEN_W + .30, .160, .062), (FX, BREAST + .032, top + .027), M['iron'], bevel=.004, uv=.5, sub=.05)]
+    for k in range(7):                                                                      # it stands proud of the stones, held by rivets
+        bm = bmesh.new(); bmesh.ops.create_uvsphere(bm, u_segments=14, v_segments=8, radius=.0095, matrix=Matrix.Diagonal((1, .55, 1, 1)), calc_uvs=True); q = add('rivet', bm, M['iron']); q.data.transform(Matrix.Translation(Vector((FX + (k - 3) * (OPEN_W + .20) / 6, BREAST - .048, top + .027))))
+        for p in q.data.polygons: p.use_smooth = True
+        bar.append(q)
+    out.append(join(bar, 'lintel'))
     out.append(block('mantel', (2.36, .30, .19), (FX, BREAST - .115, 1.40), M['beam'], bevel=.014, uv=1.5, turn='yz', rough=.016, seed=5, sub=.05, seg=3, skip=()))
     for dx in (-.78, .78): out.append(block('corbel', (.15, .22, .20), (FX + dx, BREAST - .085, 1.21), M['beam'], bevel=.014, uv=1.4, rough=.012, seed=int(dx * 10) + 30, sub=.05))
     return out

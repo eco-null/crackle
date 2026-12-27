@@ -51,6 +51,15 @@ Warm and quiet: cream paper and warm ink (or the same roles inverted for dark ro
 - Nothing slides: pointer parallax and camera drift stop, and the whole picture moves a pixel at a time instead (`sway`), for OLED panels.
 - With the controls on the right the photo, its light and the deck's turn are mirrored, because every photo keeps its furniture on the left and the wall free for the deck.
 
+## The fireside room
+- `live` in `ROOMS` names a room that is modelled (`js/hearth`), not photographed. Its photo (`img`, taken by the app itself from the seat) stands in until it has arrived, and stays where it cannot come (data saver, an error). Everything a photo room can do must still work with that picture.
+- The fire is what the room is for: nothing tall may stand between the seat's eye and the grate (`library()` in `tools/hearth/room.py`), and it never rests; only reduced motion stills it.
+- `Turntable.buildBackdrop()` lays the finished room under the deck with its depth. The room has its own exposure and white balance there, so the deck's tone curve stays one for all rooms. The deck lights itself from a picture of the room taken where it stands (`HearthRoom.around()`).
+- The deck's shade on the console is baked in (`shaded` on the seat); the table adds only its gloss. Move the deck and it must be baked anew.
+- Light is stored twice, lamps and fire, and the fire's in three shares (left, middle, right of the grate). `Fire.light` says how strong each burns; that is all the page needs to make the shadows sway. Never add a point light for it.
+- Large things keep their light in lightmaps, small ones in the corners of their triangles. A small thing that looks flat or blotchy needs more corners (`fine()`), not a lightmap.
+- To change it: edit `tools/hearth/room.py`, then `room.py`, `bake.py prep | light | clean`, `pack.py` (each says how in its first lines). `pack.py` writes the new version into `room.js`, which is what makes browsers fetch it.
+
 ## Details
 - Hardware finish (tonearm, headshell, platter rim, knobs, buttons) is chosen apart from the body (`prefs.metal`).
 - No part runs into another: where two meet there is a joint, as on the real thing. The headshell narrows into a round neck with a flange, then a rubber washer, then the arm's knurled nut.

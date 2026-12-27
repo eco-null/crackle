@@ -17,6 +17,7 @@ const HERE = new URL('../../assets/hearth/', import.meta.url).href, VERSION = '0
 const GRATE = new THREE.Vector3(-2.4, .36, -3.955);           // middle of the firebox floor
 const PROBE = new THREE.Vector3(-1.7, 1.25, -1.1);            // where the room's reflections are taken
 const LO = new THREE.Vector3(-5, 0, -4.2), HI = new THREE.Vector3(2, 2.9, 2.4);
+const HOLD = { firebox: .36, 'fire-logs': .22, 'fire-embers': .16, 'fire-grate': .3, 'wrought-iron': .5 };   // how much of the fire's own light the things in it show, see FRAG
 const FLAME = .32;                                            // height of the fire's middle over the grate
 
 // ---------- the material ----------
@@ -46,7 +47,7 @@ const COMMON = `
 
 const FRAG = `
   precision highp sampler3D; ${COMMON}
-  uniform vec3 uEye, uColor, uSway, uEmit; uniform float uFire, uLamps, uRough, uMetal, uBump, uGlow, uCoat, uShine, uSpec, uTaking; uniform vec2 uBakes;
+  uniform vec3 uEye, uColor, uSway, uEmit; uniform float uFire, uLamps, uHold, uRough, uMetal, uBump, uGlow, uCoat, uShine, uSpec, uTaking; uniform vec2 uBakes;
   uniform sampler2D map, relief, metalMap, emitMap, lightS, baseS, lightF, baseF, swayMap; uniform samplerCube shineS, shineF; uniform sampler3D fromS, fromF;
   varying vec3 vP, vN; varying vec2 vUv;
   #ifdef SMALL
@@ -99,7 +100,8 @@ const FRAG = `
       vec3 S = texture2D(baseS, vLm).rgb * rs * rs * 4., F = texture2D(baseF, vLm).rgb * rf * rf * 4., sway = texture2D(swayMap, vLm).rgb;
     #endif
     float flick = dot(sway, uSway) / max(.2, dot(sway, vec3(1.))) * uFire;
-    S *= uLamps; F *= flick / 3.;
+    S *= uLamps; F *= flick / 3.; float full0 = dot(F, LUM);
+    float hold = pow(1. + full0 / uHold, -.8); F *= hold; S *= hold;                         // a hand's breadth from the flames it is a thousand times brighter than across the room: held back there, as an eye or a second exposure would
     vec3 at = (vP - ROOM0) / (ROOM1 - ROOM0); at.z = 1. - at.z; vec3 to = GRATE - vP; float dist = length(to);
     #ifdef RELIEF
       vec3 ds = (texture(fromS, at.xzy).rgb * 255. - 128.) * (3. / 127.), df = (texture(fromF, at.xzy).rgb * 255. - 128.) * (3. / 127.);
@@ -124,14 +126,14 @@ const FRAG = `
       // the fire as what it is, a soft upright light, seen as far as its glow reaches this spot
       vec3 near = to + clamp(dot(R, to) * R.y - to.y, -.2, .2) * vec3(0., 1., 0.), c = dot(near, R) * R - near; near += c * clamp(.13 / max(length(c), 1e-4), 0., 1.);
       vec3 l = normalize(near), h = normalize(l + V); float nl = max(0., dot(n, l)), a2 = clamp(a + .13 / (2. * dist), 0., 1.), gl = max(0., dot(g, normalize(to)));
-      float full = uSpec * gl / (dist * dist), seen = smoothstep(.12, .75, dot(F, LUM) / max(full * flick, 1e-4));
+      float full = uSpec * gl / (dist * dist), seen = smoothstep(.12, .75, full0 / max(full * flick, 1e-4));
       vec3 fr = f0 + (1. - f0) * pow(1. - max(0., dot(V, h)), 5.); float norm = a / a2; norm *= norm;
       vec3 beam = vec3(1., .43, .125) / dot(vec3(1., .43, .125), LUM) * uSpec * flick / (dist * dist);
       spec += beam * 3.14159265 * fr * ggx(a, max(0., dot(n, h))) * smithV(a, nl, nv) * nl * norm * seen * uShine;
       #ifdef COAT
         float cf = uCoat * (.04 + .96 * pow(1. - max(0., dot(g, V)), 5.)); vec3 cr = reflect(-V, g); L = L * (1. - cf) + textureLod(shineS, inside(cr), .7).rgb * uLamps * cf * open + textureLod(shineF, inside(cr), .7).rgb * uFire * cf * open;
       #endif
-      L += spec;
+      L += spec * smoothstep(.36, .9, dist);                          // in the fire itself the room's reflections, taken from its middle, mean nothing
     } else L = (albedo + f0 * .6) * (uBakes.x * S + uBakes.y * F);                 // for its own reflections: matt, and only the light asked for
     #ifdef EMBER
       L += ember(vP - vec3(GRATE.x, ${GRATE.y.toFixed(3)}, GRATE.z), texture2D(glowMap, vUv).r, uEmberTime) * uGlow * uFire * (uTaking > .5 ? uBakes.y : 1.);
@@ -183,7 +185,7 @@ export class HearthRoom {
   constructor(renderer, { quality = 'high', calm = () => false } = {}) {
     this.renderer = renderer; this.q = LEVELS[quality] || LEVELS.high; this.calm = calm;
     this.scene = new THREE.Scene(); this.root = new THREE.Group(); this.root.scale.setScalar(100); this.root.position.y = -TABLE * 100; this.scene.add(this.root);
-    this.ready = false; this.level = 1; this.time = 0; this.all = [];
+    this.ready = false; this.level = 2; this.time = 0; this.all = [];
     const v = (x) => ({ value: x });
     this.u = { uLo: v(new THREE.Vector3()), uSpan: v(1), uEye: v(new THREE.Vector3()), uSway: v(new THREE.Vector3(1, 1, 1)), uFire: v(1), uLamps: v(1), uTaking: v(0), uBakes: v(new THREE.Vector2(1, 1)), uSpec: v(1.35), shineS: v(null), shineF: v(null), fromS: v(null), fromF: v(null) };
   }
@@ -239,7 +241,7 @@ export class HearthRoom {
   material(m, kind, uv) {
     const T = this.maps, v = (x) => ({ value: x }), d = {}, small = kind === 'V', k = kind.toLowerCase();
     if (small) d.SMALL = ''; if (m.map) d.MAP = ''; if (m.relief) { d.RELIEF = ''; d.FLIPPED = '1.'; } if (m.metalMap) d.METALMAP = ''; if (m.alpha) d.CUTOUT = ''; if (m.two || m.alpha) d.TWO = ''; if (m.coat) d.COAT = ''; if (m.glowMap) d.EMBER = '';
-    const u = { ...this.u, uUv: v(uv), uColor: v(new THREE.Vector3(...(m.color || [1, 1, 1]))), uRough: v(m.rough ?? .6), uMetal: v(typeof m.metal === 'number' ? m.metal : 0), uBump: v(m.bump ?? 1), uCoat: v(m.coat || 0), uShine: v(m.shade || m.alpha ? .5 : 1), uEmit: v(new THREE.Vector3(...(m.emit || [0, 0, 0])).multiplyScalar(m.emit_strength || 0)), map: v(T[m.map]), relief: v(T[m.relief]), metalMap: v(T[m.metalMap]) };
+    const u = { ...this.u, uUv: v(uv), uColor: v(new THREE.Vector3(...(m.color || [1, 1, 1]))), uRough: v(m.rough ?? .6), uMetal: v(typeof m.metal === 'number' ? m.metal : 0), uBump: v(m.bump ?? 1), uCoat: v(m.coat || 0), uShine: v(m.shade || m.alpha ? .5 : 1), uHold: v(HOLD[m.name] || 1.2), uEmit: v(new THREE.Vector3(...(m.emit || [0, 0, 0])).multiplyScalar(m.emit_strength || 0)), map: v(T[m.map]), relief: v(T[m.relief]), metalMap: v(T[m.metalMap]) };
     if (m.emitMap) { d.SHINING = ''; Object.assign(u, { emitMap: v(T[m.emitMap]), uGlow: v(m.emit_strength || 1) }); }
     if (m.glowMap) Object.assign(u, { glowMap: v(T[m.glowMap]), uGlow: v(1), uEmberTime: this.fire.clock.uEmberTime });
     if (!small) Object.assign(u, { lightS: v(T[`light-${k}`]), baseS: v(this.baseMaps[`light-${k}`]), lightF: v(T[`fire-${k}`]), baseF: v(this.baseMaps[`fire-${k}`]), swayMap: v(T[`sway-${k}`]) });
@@ -260,7 +262,7 @@ export class HearthRoom {
 
   // The room as the turntable sees it, for its own reflections: all round, in the deck's directions, as a picture 1024 wide.
   around(side = 1) {
-    const r = this.renderer, was = r.getRenderTarget(), out = new THREE.WebGLRenderTarget(1024, 512, { type: THREE.HalfFloatType, depthBuffer: false }), cube = this.take(new THREE.Vector3(0, TABLE + .30, 0), 256, 1, 1);
+    const r = this.renderer, was = r.getRenderTarget(), out = new THREE.WebGLRenderTarget(1024, 512, { type: THREE.HalfFloatType, depthBuffer: false }), cube = this.take(new THREE.Vector3(0, TABLE + .30, 0), 256, 1, this.level);
     out.texture.mapping = THREE.EquirectangularReflectionMapping;
     const q = quad(`uniform samplerCube t; uniform float side; varying vec2 vUv; void main() { float a = (vUv.x - .5) * 6.2831853, b = (vUv.y - .5) * 3.1415927; vec3 d = vec3(cos(b) * cos(a) * side, sin(b), cos(b) * sin(a)); vec3 c = textureLod(t, d, .6).rgb;
       c *= vec3(.95, 1., 1.22); c = mix(vec3(dot(c, vec3(.2126, .7152, .0722))), c, .72); gl_FragColor = vec4(min(c * 2.3, vec3(24.)), 1.); }`, { t: { value: cube.texture }, side: { value: side } });

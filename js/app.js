@@ -331,6 +331,7 @@ tt.onLive = (part) => {
   el.classList.toggle('arriving', on);
   body.classList.toggle('arriving', on);
   $('#arriving').style.setProperty('--part', on ? part : part ? 1 : 0);
+  if (part === 1) tellRoam();
   if (part == null) toast('The room stays a picture for now: it could not be loaded.', true);
 };
 // the table's own colour in the photo, where the deck will stand
@@ -345,12 +346,19 @@ function tableTint(photo, [x, y]) {
   tints.set(photo.src, t);
   return t;
 }
+// said once, the first time someone stands in a room that goes on behind them
+function tellRoam() {
+  if (!prefs.away || prefs.roamed || !tt.live || !currentRoom().live) return;
+  prefs.roamed = true; save();
+  setTimeout(() => { if (prefs.away) toast('Drag to look around. Scroll out to see the whole room.'); }, 1900);
+}
 function setAway(on, instant = false) {
   prefs.away = on; save();
   body.classList.toggle('away', on);
   setToggle('#b-away', on);
   if (on) { tt.setZoom(1); idleZoom = null; }
   tt.setAway(on, instant);
+  tellRoam();
   if (instant) placePhotos();
 }
 

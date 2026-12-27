@@ -6,7 +6,7 @@ ASSETS/*.webp        the materials' pictures, and the lightmaps' detail
 A lightmap has to hold a fire and the far end of a dark ceiling. Its light is the product of a small half-float picture and a full-size
 8-bit one that says how much each spot differs from it: sqrt(light / base / 4). Smooth walls then lie flat in the 8 bits and show no steps.
 """
-import json, os, re, sys, zlib
+import hashlib, json, os, re, sys, zlib
 import numpy as np
 from PIL import Image
 import meshoptimizer as mo
@@ -15,6 +15,12 @@ SRC, OUT = sys.argv[1], sys.argv[2]; SCALE = float(sys.argv[3]) if len(sys.argv)
 info = json.load(open(f'{SRC}/info.json')); looks = json.load(open(f'{SRC}/looks.json')); os.makedirs(OUT, exist_ok=True)
 for f in os.listdir(OUT):
     if f.endswith(('.webp', '.bin')) and f != 'outside.webp': os.remove(f'{OUT}/{f}')                      # (the wood outside comes from outside.py)
+same = {}
+def one(x):
+    """A picture that came in twice, with a model used twice, is one."""
+    if isinstance(x, list): return [one(y) for y in x]
+    return same.setdefault(hashlib.md5(open(x, 'rb').read()).digest(), x) if isinstance(x, str) and os.path.isfile(x) else x
+looks = {k: {a: one(b) for a, b in m.items()} for k, m in looks.items()}
 head = dict(meshes=[], materials=[], maps={}, grid=info['grid']); blob = []; pos = 0
 
 
@@ -90,7 +96,7 @@ def octa(n):
 
 def rgbm(c):
     """Light in four bytes: square roots, and a shared scale up to 16."""
-    c = np.clip(c, 0, 16); m = np.ceil(np.sqrt(np.clip(c.max(1), 1e-5, 16) / 16) * 255) / 255; return np.concatenate([np.round(np.sqrt(np.clip(c / (m[:, None] ** 2 * 16), 0, 1)) * 255), m[:, None] * 255], 1).astype(np.uint8)
+    c = np.maximum(c, 0); c = c * np.minimum(1, 16 / np.maximum(c.max(1, keepdims=True), 1e-6)); m = np.ceil(np.sqrt(np.clip(c.max(1), 1e-5, 16) / 16) * 255) / 255; return np.concatenate([np.round(np.sqrt(np.clip(c / (m[:, None] ** 2 * 16), 0, 1)) * 255), m[:, None] * 255], 1).astype(np.uint8)
 
 LO = np.array([-5.5, -.2, -4.8]); SPAN = 8.2                                                                # of the page's metres: x, up, toward the viewer
 def mesh(name, g, light=None):
@@ -104,7 +110,8 @@ def mesh(name, g, light=None):
         if f.any(): remap[i] = material(str(m), name == 'V', [part[k] for k in np.unique(g['part'][f])])
     which = remap[g['mat']]
     for k in sorted(set(which[good].tolist())):
-        c = np.repeat((which == k) & good, 3); P = np.round((co[c] - LO) / SPAN * 65535); assert P.min() >= 0 and P.max() <= 65535, (name, k, P.min(0), P.max(0))
+        c = np.repeat((which == k) & good, 3); P = np.round((co[c] - LO) / SPAN * 65535)
+        if P.min() < 0 or P.max() > 65535: print('OUTSIDE the room:', head['materials'][k]['name'], P.min(0), P.max(0)); P = np.clip(P, 0, 65535)
         uv = g['uv'][c].astype(np.float64); uv[:, 1] = 1 - uv[:, 1]; shift = np.floor(uv.min(0)); uv -= shift; span = max(1e-6, uv.max()); q = np.round(uv / span * 65535).astype(np.uint16)
         cols = [P.astype(np.uint16), np.zeros((len(P), 1), np.uint16), octa(nr[c]), q]
         if light is None: cols.append(np.round(np.clip(np.stack([g['lm'][c][:, 0], 1 - g['lm'][c][:, 1]], 1), 0, 1) * 65535).astype(np.uint16))
@@ -145,11 +152,20 @@ def maps():
 def corner_light(g):
     """The light on each corner of the small things, evened out over the corners that share a point and a normal."""
     key = np.concatenate([g['vi'][:, None].astype(np.int64), np.round(g['nr'] * 20).astype(np.int64)], 1); _, inv = np.unique(key, axis=0, return_inverse=True); inv = inv.reshape(-1); n = np.bincount(inv)
-    even = lambda a: np.stack([np.bincount(inv, a[:, i]) / n for i in range(3)], 1)[inv]
-    get = lambda w: even(np.minimum(np.nan_to_num(np.load(f'{SRC}/{w}_V.npy').astype(np.float64)), 30)) if os.path.exists(f'{SRC}/{w}_V.npy') else np.zeros_like(g['co'], np.float64)
+    # what grain is left goes into the neighbours: the nearest corners of the same thing that face the same way
+    from scipy.spatial import cKDTree
+    first = np.zeros(len(n), np.int64); first[inv] = np.arange(len(inv)); part = np.repeat(g['part'], 3)[first]; at, nr = g['co'][first].astype(np.float64), g['nr'][first].astype(np.float64)
+    d, near = cKDTree(np.concatenate([at, part[:, None] * 100.], 1)).query(np.concatenate([at, part[:, None] * 100.], 1), 10, distance_upper_bound=.05, workers=3); none = near == len(at); near[none] = 0
+    w = np.exp(-(d / (d[:, 1:6].clip(0, .05).mean(1, keepdims=True) * 1.3 + 1e-6)) ** 2) * np.clip((nr[near] * nr[:, None]).sum(-1), 0, 1) ** 4; w[none] = 0; w[:, 0] = np.maximum(w[:, 0], 1e-3)
+    def calm(a):
+        lum = a @ np.array([.2126, .7152, .0722]); top = np.sort(np.where(none, 0, lum[near]), 1)[:, -4] * 2.5 + 1e-4; a = a * np.minimum(1, top / (lum + 1e-9))[:, None]                    # a spark among dark neighbours is no light
+        return np.stack([(a[:, i][near] * w).sum(1) / w.sum(1) for i in range(3)], 1)
+    even = lambda a: calm(np.stack([np.bincount(inv, a[:, i]) / n for i in range(3)], 1))[inv]
+    sane = lambda a: a * np.minimum(1, 60 / np.maximum(a.max(1, keepdims=True), 1e-6)); get = lambda w: even(sane(np.nan_to_num(np.load(f'{SRC}/{w}_V.npy').astype(np.float64)[:, :3]))) if os.path.exists(f'{SRC}/{w}_V.npy') else np.zeros_like(g['co'], np.float64)
     S = get('S'); F = [get(f'F{i}') for i in range(3)]
     if 'glow' in g: S = S + g['glow'] * 1.8
-    f = sum(F); lum = np.stack([x @ np.array([.2126, .7152, .0722]) for x in F], 1) + 1e-5; v = np.round(lum / lum.sum(1, keepdims=True) * 255); return [rgbm(S), rgbm(f), np.concatenate([v, np.zeros((len(v), 1))], 1).astype(np.uint8)]
+    f = sum(F); own = f @ np.array([.2126, .7152, .0722]); k = (own / (own + .5))[:, None]; fire = np.array([1., .43, .125]); f = f * (1 - k) + own[:, None] * fire / (fire @ np.array([.2126, .7152, .0722])) * k          # close to the fire its light has its colour
+    lum = np.stack([x @ np.array([.2126, .7152, .0722]) for x in F], 1) + 1e-5; v = np.round(lum / lum.sum(1, keepdims=True) * 255); return [rgbm(S), rgbm(f), np.concatenate([v, np.zeros((len(v), 1))], 1).astype(np.uint8)]
 
 def grid():
     """Where the light comes from, all over the room: for each cell the first-order part of its light over the even part, for lamps and fire."""

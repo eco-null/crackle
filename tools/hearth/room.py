@@ -17,7 +17,7 @@ from shell import X0, X1, Y0, Y1, H, FX, BREAST, HEARTH, OPEN_W, OPEN_H, WIN, WI
 OUT = []
 MANTEL = 1.495                                            # top of the mantel beam
 LAMPS = []                                                # (bulb, power in watts, shade object or None)
-STEAM, LANTERN = [], []                                   # where something hot steams; the lantern that wants a candle
+STEAM = []                                                # where something hot steams
 CANDLES = []                                              # tips of the wicks: (x, y, z, height of the flame)
 
 
@@ -213,7 +213,7 @@ def picture_light(M, metal, x, z):
     o.append(block('picture_light', (.20, .014, .045), (x, BREAST - .022, z + r + .004), metal, bevel=.004, uv=.3))
     for q in o[1:]: q.data.transform(Matrix.Translation(Vector((0, 0, 0))))
     keep([join(o, 'picture_light')])
-    for e in (-.105, 0, .105): LAMPS.append(((x + e, y + .001, z - .002), 1.5, 'picture_light', .009))
+    for e in (-.105, 0, .105): LAMPS.append(((x + e, y + .001, z - .002), 3.2, 'picture_light', .009))
 
 
 def hearthside(m, sofa, chair, M):
@@ -227,7 +227,7 @@ def hearthside(m, sofa, chair, M):
     keep([join(rack, 'rack')])
     put(m.log_basket(), (-3.36, 3.39, HEARTH + .004), 8); put(m.fire_tools(), (-1.50, 3.46, HEARTH + .003), 18)
     top = bounds([o for o in OUT if o.name.startswith('fancy_picture')])[1].z; picture_light(M, m.brass(), FX + .02, top + .05)
-soft(m)
+    soft(m)
 
 
 def soft(m):
@@ -253,7 +253,7 @@ def library(m, M):
     for o in c:
         if 'top' in o.name: o['dens'] = 2.2
         if 'records' in o.name: o['bake'] = 'vert'
-    put(m.receiver(), m.RECEIVER_AT); put(m.headphones(), (-.62, .02, TABLE_Z), 22); abo('B07HSJVP5C', (-.97, .07, TABLE_Z), 30, .72, 5000)     # nothing tall between the eye and the fire
+    put(m.receiver(), m.RECEIVER_AT); put(m.headphones(), (-.62, .02, TABLE_Z), 22); ph('potted_plant_04', (-.96, .06, TABLE_Z), 40, .82, None)     # nothing tall between the eye and the fire
     put(m.mug(), (-.325, -.085, TABLE_Z), -150); STEAM.append((-.325, -.085, TABLE_Z + .085))
     put(m.reading_stack(1), (.415, -.045, TABLE_Z), -7); put(m.matchbox(), (-.335, .115, TABLE_Z), 24)
     put(fine(m.speaker(), .14), (-1.43, .06, 0), 9); put(fine(m.speaker(), .14), (1.10, .06, 0), -9)
@@ -269,13 +269,13 @@ def library(m, M):
     # ---- a book and a pair of glasses left on the table, books by the chair ----
     CT = [o for o in OUT if o.name.startswith('B07HSG8DPR')]; at = (-2.60, 1.40); z = drop(at, CT); put(m.open_book(), (*at, z), 158)
     ph('round_spectacles', (at[0] - .02, at[1] - .015, z + .017), 200, .92, 3600)
-    put(m.reading_stack(2), (-.42, 2.20, .002), 38); put(m.mug(), (-.10, 2.93, drop((-.10, 2.93), [o for o in OUT if o.name.startswith('side_table')])), 60)
+    put(m.reading_stack(2), (-.42, 2.20, .002), 38)
 
 
 def shelves(P):
     """What stands between the books. Each spot gets what fits it, no two alike beside each other."""
     kinds = [('abo', 'B07B8NZQ68', .16, .23, 1., 2200), ('ph', 'horse_statue_01', .16, .22, .95, 5000), ('abo', 'B07B8PXTSY', .11, .26, .9, 1800), ('ph', 'Camera_01', .21, .10, .82, 5200), ('ph', 'ceramic_vase_02', .22, .31, .78, 3000),
-             ('ph', 'potted_plant_04', .16, .20, .75, None), ('ph', 'brass_vase_03', .12, .30, .62, 2200), ('ph', 'brass_goblets', .10, .16, .62, 900), ('abo', 'B07HSJVP5C', .20, .38, .62, 3000)]
+             ('ph', 'potted_plant_04', .16, .20, .75, None), ('ph', 'brass_vase_03', .12, .30, .62, 2200), ('ph', 'brass_goblets', .10, .16, .62, 900), ('ph', 'antique_ceramic_vase_01', .26, .45, .55, 3000)]
     last = {}; n = 0
     for x, y, z, w, h, yaw in P:
         for k in range(len(kinds)):
@@ -292,10 +292,12 @@ def walls():
     without(ph('hanging_picture_frame_03', (1.0, Y0 + .02, 1.62), 180, 1.25, 3000, ground=False, only=['frame_03'], bake='map', dens=1.3), 'glass')
     abo('B073P1CJTZ', (X0 + .012, -.95, 1.62), 90, 1.35, 456, bake='map', dens=1.4)
     # a lantern on the hearth, its candle lit
-    lan = without(ph('wooden_lantern_01', (-1.24, 3.34, HEARTH + .003), 24, .62, 5000), 'glass'); lo, hi = bounds(lan); LANTERN.append(((lo.x + hi.x) / 2, (lo.y + hi.y) / 2, lo.z, lan))
+    lan = without(ph('wooden_lantern_01', (-1.24, 3.34, HEARTH + .003), 24, .62, 5000), 'glass'); lo, hi = bounds(lan); x, y = (lo.x + hi.x) / 2, (lo.y + hi.y) / 2; CANDLES.append((x, y, drop((x, y), lan, lo.z + .175) + .003, .022))
     # dry branches in a tall vase by the commode
-    v = ph('antique_ceramic_vase_01', (1.62, 2.62, 0), 0, 1., 5000); top = bounds(v)[1].z; br = ph('dry_branches_medium_01', (1.62, 2.62, top - .30), 30, .95, None, only=['_a', '_c'], ground=True)
-    for k, o in enumerate(br): turn([o], 'X', (72, 84)[k], (1.62, 2.62, top - .06)); turn([o], 'Z', (20, 200)[k], (1.62, 2.62, 0))
+    v = ph('antique_ceramic_vase_01', (1.62, 2.62, 0), 0, 1., 5000); top = bounds(v)[1].z; br = ph('dry_branches_medium_01', (0, 0, 0), 0, .95, None, only=['_a', '_c'], ground=False)
+    for o, foot, tip, lean in zip(br, ((-.364, -.561), (.429, .353)), ((-.306, .544), (.426, -.306)), ((-.16, -.10, 1), (.12, .16, 1))):          # they lie on the ground: up into the vase
+        P = [v.co for v in o.data.vertices]; z = lambda q: sum(p.z for p in P if (p.xy - Vector(q)).length < .06) / max(1, sum((p.xy - Vector(q)).length < .06 for p in P)); a, b = Vector((*foot, z(foot))), Vector((*tip, z(tip)))
+        o.data.transform(Matrix.Translation(Vector((1.62, 2.62, top - .24))) @ (b - a).rotation_difference(Vector(lean)).to_matrix().to_4x4() @ Matrix.Translation(-a))
 
 
 def candle_heights():
