@@ -466,6 +466,7 @@ const REC = { r: 15.24, t: .19, label: 5, hole: .36 };
 const WARP = .0014;                                       // rad: a fifth of a millimetre at the edge
 const LENS = .032;                                         // how open the lens is up close: blur at infinity over the picture's height
 const AWAY_FOV = 30;                                      // the lens when stepping back into the room, degrees
+const BACK = .5;                                          // and how far out, in a room one can walk back in: the lens' figure at the far end
 const ROOM_ZOOM = 3;                                      // how far the room view zooms in
 const RIM_BUMP = -1.2;                                    // depth of the strobe dots
 const REC_Y = MAT_Y + MAT_T;                              // underside of record
@@ -1810,6 +1811,7 @@ export class Turntable {
     this.roomZoom = this.roomZoomTarget = 1;                     // the room view's own zoom
     this.awayVel = this.awayAcc = 0; this.tableIn = 1; this.uploads = [];
     this.view = { k: 0, z: 1, x: 0, y: 0 };  // where the room's photo goes with the camera, see placeCamera
+    this.live = null; this.liveIn = 0; this.gaze = { yaw: 0, pitch: 0, y1: 0, p1: 0 };      // a room that is more than a photo, see openLive
     this.away = 0; this.side = 1;          // side: 1 with the panel on the left, -1 on the right; the deck turns toward it
 
     // no multisampling on the page's own buffer: antialiasing happens on the way there (MSAA on the
@@ -1877,6 +1879,7 @@ export class Turntable {
     // the plinth's mirror and the record's, and what each shows, how high above it: the lamp's head, the arm's bearing, its rest, the dial's foot; the lamp, the tube, the headshell, the spindle's foot
     this.mirrors = [new Mirror(TOP, 1, 1.6, [[-19.6, 6.5, 9.6], [PIV.x, 5.5, PIV.z], [13, 3, 9], [19.8, 0, 10]]), new Mirror(REC_TOP, 2, 1.2, [[-19.6, 4, 9.6], [8, 1.8, -2], [2, 1.2, 9], [C.x, 0, 0]])];
     this.shade = new SkyShade(); this.tableShade = new TableShade();
+    this.buildBackdrop();
     this.buildLights();
     const t0 = performance.now();
     this.buildDeck();
@@ -2071,6 +2074,86 @@ export class Turntable {
     this.touch();
   }
 
+  // ---------- a room one can stand in ----------
+  // Most rooms are photos behind the page's canvas. One is a place (js/hearth): it is drawn with the deck's own camera, finished on its
+  // own (its lens and its light are wider than the deck's), and laid under the deck here with its depth, so that a lamp can stand before the
+  // plinth and the plinth before the fire. Its photo stands in until it has arrived, and for whoever it does not reach.
+  buildBackdrop() {
+    const u = this.backU = { tRoom: { value: null }, tBloom: { value: null }, tDepth: { value: null }, uShow: { value: 0 }, uVeil: { value: new THREE.Vector3() }, uSide: { value: 1 }, uExposure: { value: 1.25 }, uTint: { value: new THREE.Vector4() } };
+    this.backdrop = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({
+      uniforms: u, depthFunc: THREE.AlwaysDepth, blending: THREE.NoBlending,
+      vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0., 1.); }',
+      fragmentShader: `uniform sampler2D tRoom, tBloom, tDepth; uniform float uShow, uSide, uExposure; uniform vec3 uVeil; uniform vec4 uTint; varying vec2 vUv;
+        void main() {
+          vec3 c = mix(texture2D(tRoom, vUv).rgb, texture2D(tBloom, vUv).rgb, .055) * uExposure;
+          // balanced for a room lit by lamps and fire, as a camera is: not all the way, it is still evening
+          c *= vec3(.93, 1., 1.30); c = mix(vec3(dot(c, vec3(.2126, .7152, .0722))), c, .90);
+          vec2 q = vUv - .5; c *= 1. - .34 * smoothstep(.25, .95, dot(q, q) * 2.);
+          gl_FragColor = vec4(max(c, vec3(0.)), 1.);
+          #include <tonemapping_fragment>
+          // the veil the words lie on up close, which for a photo lies behind the canvas (see .room-veil)
+          float x = uSide > 0. ? vUv.x : 1. - vUv.x, v = x < .36 ? mix(.72, .40, x / .36) : x < .7 ? mix(.40, .08, (x - .36) / .34) : mix(.08, 0., (x - .7) / .3);
+          v = max(v * uVeil.x, clamp(1. - vUv.y / .6, 0., 1.) * uVeil.y);
+          vec3 s = pow(gl_FragColor.rgb, vec3(1. / 2.2));
+          // the cover's glow, soft light as on the photos (see bakeRoom)
+          float near = uTint.w * smoothstep(1., 0., length((vec2(x, vUv.y) - vec2(.66, .52)) / vec2(.336, .42)));
+          vec3 lit = mix(2. * s * uTint.rgb + s * s * (1. - 2. * uTint.rgb), 2. * s * (1. - uTint.rgb) + sqrt(s) * (2. * uTint.rgb - 1.), step(.5, uTint.rgb));
+          gl_FragColor.rgb = pow(mix(mix(s, lit, near), vec3(.078, .063, .047), v), vec3(2.2));
+          gl_FragColor *= uShow; gl_FragDepth = texture2D(tDepth, vUv).r;
+        }`,
+    }));
+    this.backdrop.frustumCulled = false; this.backdrop.renderOrder = -100; this.backdrop.visible = false; this.scene.add(this.backdrop);
+    // the console's top, for the occlusion and the lens, which know only what the deck's own scene holds
+    this.stand = new THREE.Mesh(new THREE.PlaneGeometry(190, 50).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false }));
+    this.stand.position.x = -17; this.stand.visible = false; this.scene.add(this.stand);
+    (this.noAO ||= []).push(this.backdrop);
+  }
+
+  // id: the room to open (ROOMS: live), or null to leave
+  openLive(id) {
+    if ((this.liveId || null) === (id || null)) return;
+    this.liveId = id || null;
+    if (!id) return;                                               // faded out and let go in stepLive
+    this.liveGoing?.dispose(); this.liveGoing = null;
+    if (this.live) { this.live.dispose(); this.live = null; this.liveIn = 0; }
+    const failed = (e) => { console.warn('the room stays a photo:', e); if (this.liveId === id) this.onLive?.(null); };
+    import('./hearth/room.js').then(({ HearthRoom }) => {
+      if (this.liveId !== id) return;
+      const room = new HearthRoom(this.renderer, { quality: this.tier, calm: () => reduceMotion.matches });
+      this.liveTier = this.tier; this.liveComing = room;
+      return room.load((part) => { if (this.liveId === id) this.onLive?.(part); }).then(() => {
+        if (this.liveId !== id || room.gone) { room.dispose(); return; }
+        this.live = room; this.liveComing = null; this.liveLit = false; this.onLive?.(1); this.touch();
+      });
+    }).catch(failed);
+  }
+
+  stepLive(dt, calm) {
+    const L = this.live, to = L && this.liveId ? 1 : 0;
+    this.liveIn = calm ? to : Math.max(0, Math.min(1, this.liveIn + (to ? dt / 1.4 : -dt / 1.1)));
+    if (L && !this.liveId && !this.liveIn) { L.dispose(); this.live = null; }
+    const k = (a, b) => approach(a, b, 7, dt), o = this.gaze, roam = L && this.liveIn && this.awayOn;
+    if (!roam) { o.y1 = o.p1 = 0; if (Math.abs(o.yaw) > Math.PI) o.yaw -= Math.sign(o.yaw) * 2 * Math.PI; }          // back the short way round
+    o.yaw = calm ? o.y1 : k(o.yaw, o.y1); o.pitch = calm ? o.p1 : k(o.pitch, o.p1);
+    this.backdrop.visible = this.stand.visible = this.liveIn > 0 && !!L;
+    if (!this.backdrop.visible) return;
+    this.backU.uShow.value = smooth(this.liveIn);
+    this.live.side = this.side; this.backU.uSide.value = this.side; this.stand.position.x = -17 * this.side;
+    const V = this.backU.uVeil.value, words = this.words || { side: 0, foot: 0 };
+    const T = this.backU.uTint.value; if (words.tint) { const c = this.tintC ||= new THREE.Color(); c.set(words.tint).convertLinearToSRGB(); T.x = c.r; T.y = c.g; T.z = c.b; } T.w = k(T.w, words.tint ? .55 * words.near : 0);
+    V.x = calm ? words.side : k(V.x, words.side); V.y = calm ? words.foot : k(V.y, words.foot);
+    // its light on the deck, once: from where the deck stands
+    if (!this.liveLit && this.liveId) { this.liveLit = this.side; this.jobs.push(() => this.lightFromLive()); }
+    else if (this.liveLit && this.liveLit !== this.side) this.liveLit = false;
+  }
+
+  lightFromLive() {
+    const L = this.live; if (!L || !this.liveId) return;
+    const target = L.around(this.side), key = `${this.roomId}:live`;
+    const env = { target: this.pmrem.fromEquirectangular(target.texture), sky: target.texture, drop: () => target.dispose() };
+    this.roomEnvs.set(key, env); this.roomEnv = env.target.texture; this.useEnvironment(env); this.touch();
+  }
+
   // The driver gave the graphics context back, empty. three uploads pictures and shaders again by itself; what
   // had been rendered (reflections, occlusion, the still picture) has to be drawn again.
   restore() {
@@ -2082,6 +2165,7 @@ export class Turntable {
     this.relight();
     for (const p of [this.aoShot, ...this.mirrors, this.tableMirror]) p.forget();
     this.accum.reset(); this.picture0 = null;
+    this.live?.restore(); this.liveLit = false;
     this.tableShade.empty = true;
     this.touch();
     this.born = performance.now();
@@ -2270,6 +2354,7 @@ export class Turntable {
   setRoom(room) {
     this.room = room; this.roomId = room.id + (room.flip ? ':flip' : '');
     this.side = room.flip ? -1 : 1;
+    this.openLive(room.live);
     this.settle(1500);
     this.touch();
     const L = room.light || {}, flicker = L.flicker || 0;
@@ -2360,7 +2445,7 @@ export class Turntable {
       || Math.abs(t.keyI - r.keyI) + Math.abs(t.boxI - r.boxI) + Math.abs(t.sunI - r.sunI) + Math.abs(t.env - r.env) > .004;
     // fire never burns steady: three slow, incommensurate waves, a few percent deep
     const ts = performance.now() / 1000;
-    const fl = 1 + r.flicker * (.05 * Math.sin(ts * 7.3) + .035 * Math.sin(ts * 12.9 + 1.7) + .03 * Math.sin(ts * 2.3 + .4));
+    const fl = this.live && this.liveIn ? 1 + (this.live.level * this.live.flicker - 1) * r.flicker : 1 + r.flicker * (.05 * Math.sin(ts * 7.3) + .035 * Math.sin(ts * 12.9 + 1.7) + .03 * Math.sin(ts * 2.3 + .4));
     this.glow = fl;
     this.key.color.copy(r.key); this.key.intensity = r.keyI * fl; this.key.position.lerpVectors(r.keyNear, r.keyPos, this.away || 0);
     const at = this.key.position; this.floorShadow.position.x = -4.4 * at.x / at.y; this.floorShadow.position.z = -2.6 * at.z / at.y;   // away from the light
@@ -3192,9 +3277,9 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
   buildTable() {
     const g = this.ground = new THREE.Group(); g.visible = false; this.scene.add(g);
     const mirror = this.tableMirror = new Mirror(0, 3, 3, [[-PL.w / 2, TOP, PL.d / 2], [PL.w / 2, TOP, PL.d / 2], [PL.w / 2, TOP, -PL.d / 2], [C.x - PLATTER.r, REC_TOP, 0]]);
-    this.tableU = { uGloss: { value: 0 }, uShown: { value: 0 }, uReach: { value: 0 }, uWash: { value: 0 }, uTint: { value: new THREE.Color('#ffffff') }, uGrain: { value: this.WHITE }, uGrainBy: { value: 0 }, uSunny: { value: 0 }, uKeyLit: { value: new THREE.Color(0) }, uSkyLit: { value: new THREE.Color(1, 1, 1) }, uSheen: { value: .7 }, uBoards: { value: 0 } };
+    this.tableU = { uGloss: { value: 0 }, uShown: { value: 0 }, uReach: { value: 0 }, uWash: { value: 0 }, uTint: { value: new THREE.Color('#ffffff') }, uGrain: { value: this.WHITE }, uGrainBy: { value: 0 }, uSunny: { value: 0 }, uKeyLit: { value: new THREE.Color(0) }, uSkyLit: { value: new THREE.Color(1, 1, 1) }, uSheen: { value: .7 }, uBoards: { value: 0 }, uShaded: { value: 1 } };
     const shared = `#include <common>${MIRROR_GLSL}
-      uniform sampler2D uGrain; uniform float uGloss, uShown, uReach, uWash, uGrainBy, uSheen, uSunny; uniform vec3 uTint, uKeyLit, uSkyLit;
+      uniform sampler2D uGrain; uniform float uGloss, uShown, uReach, uWash, uGrainBy, uSheen, uSunny, uShaded; uniform vec3 uTint, uKeyLit, uSkyLit;
       // on the way into the room the table comes out of the dark under the deck and spreads: a whole one fading in would lie as a
       // see-through plank over the furniture behind it
       float spread(vec2 at) { return 1. - smoothstep(uReach * .3, uReach, length(at)); }
@@ -3264,7 +3349,7 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
           // the little colour a shadow keeps is laid on in the table's own
           vec4 gets = tableGets(at);
           vec3 left = pow((uSkyLit * gets.rgb + uKeyLit * min(lit, gets.a)) / max(uSkyLit + uKeyLit, vec3(1e-4)) * sunlit * footing(at), vec3(1. / 2.2));
-          left = mix(vec3(dot(left, vec3(.2126, .7152, .0722))), left, .2);
+          left = mix(vec3(1.), mix(vec3(dot(left, vec3(.2126, .7152, .0722))), left, .2), uShaded);          // (a room with a light of its own has the deck's shade in it)
           float shut = 1. - min(left.r, min(left.g, left.b));
           // grain against its surroundings, close round the deck: the photo has the broad figure, only what is finer went with the blur
           vec3 w = vec3(.3, .55, .15);
@@ -3311,7 +3396,7 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
   dressTable(seat) {
     this.prime = true;
     const U = this.tableU, t = TABLES[seat.table];
-    U.uGloss.value = seat.gloss || 0; U.uWash.value = t?.wash || 0; U.uBoards.value = t?.boards || 0;
+    U.uShaded.value = seat.shaded ? 0 : 1; U.uGloss.value = seat.gloss || 0; U.uWash.value = t?.wash || 0; U.uBoards.value = t?.boards || 0;
     this.board.visible = !!t; this.film.visible = !t;
     const kind = this.kindOf(seat);
     if (seat.tint) U.uTint.value.setRGB(...seat.tint, THREE.SRGBColorSpace);
@@ -3520,10 +3605,16 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
         this.pitch = Math.abs(v) < .4 ? 0 : Math.max(-8, Math.min(8, v));
         return;
       }
-      this.canvas.style.cursor = pick(e) ? 'pointer' : '';
+      if (this.dragLook) {
+        const d = this.dragLook, f = this.camera.fov * Math.PI / 180 / (this.size?.h || 900);
+        d.far += Math.hypot(e.clientX - d.x, e.clientY - d.y); this.gaze.y1 += (e.clientX - d.x) * f; this.gaze.p1 = Math.max(-1.1, Math.min(.95, this.gaze.p1 + (e.clientY - d.y) * f)); d.x = e.clientX; d.y = e.clientY;
+        return;
+      }
+      this.canvas.style.cursor = pick(e) ? 'pointer' : this.roams() ? 'grab' : '';
     });
     this.canvas.addEventListener('pointerdown', (e) => {
       const obj = pick(e);
+      if (!obj && this.roams() && e.isPrimary !== false) { this.canvas.setPointerCapture(e.pointerId); this.dragLook = { x: e.clientX, y: e.clientY, far: 0 }; this.canvas.style.cursor = 'grabbing'; }
       if (!obj) return;
       const act = obj.userData.act;
       if (act === 'arm') {
@@ -3557,6 +3648,7 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
     const end = () => {
       this.dragPitch = null;
       this.dragVol = null;
+      if (this.dragLook) { this.dragLook = null; this.canvas.style.cursor = ''; }
       if (!this.dragArm) return;
       const a = this.dragArm.angle;
       this.dragArm = null;
@@ -3572,6 +3664,11 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
     this.canvas.addEventListener('pointercancel', end);
     this.canvas.addEventListener('pointerleave', () => { this.pointer.tx = 0; this.pointer.ty = 0; });
   }
+
+  // stepped back into a room that is there: a drag looks round
+  roams() { return !!(this.live && this.liveIn > .5 && this.awayOn); }
+  looking() { return Math.hypot(this.gaze.y1, this.gaze.p1) > .02; }
+  lookAhead() { this.gaze.y1 = this.gaze.p1 = 0; const o = this.gaze; if (Math.abs(o.yaw) > Math.PI) o.yaw %= 2 * Math.PI; }
 
   pressAnim(act) {
     const g = { start: this.startBtn, 33: this.speed33, 45: this.speed45, 78: this.speed78 }[act];
@@ -3591,7 +3688,7 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
     for (const m of [...this.mirrors, this.tableMirror]) m.setSize(pw, ph);
   }
 
-  setRoomZoom(z) { this.roomZoomTarget = Math.max(1, Math.min(ROOM_ZOOM, z)); }
+  setRoomZoom(z) { this.roomZoomTarget = Math.max(this.live && this.liveIn ? BACK : 1, Math.min(ROOM_ZOOM, z)); }
   setZoom(z) { this.zoomTarget = Math.max(.85, Math.min(3.2, z)); }
   setShowcase(on) { this.showcaseTarget = on ? 1 : 0; }
 
@@ -3624,9 +3721,9 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
     if (k > 0 && seat) {
       // The room's own camera: level, as an interior is photographed, at the height and distance that put the deck's foot, its width and the
       // horizon where the photo has them. On the way there everything moves at once, the deck's size evenly by eye.
-      const mix = (a, b) => a + (b - a) * k, lens = (deg) => H / 2 / Math.tan(deg * Math.PI / 360), f1 = lens(AWAY_FOV);
+      const mix = (a, b) => a + (b - a) * k, lens = (deg) => H / 2 / Math.tan(deg * Math.PI / 360), fov1 = seat.fov || AWAY_FOV, f1 = lens(fov1);
       const d1 = PL.w * f1 / seat.width, h1 = (seat.y - seat.horizon) * d1 / f1, p = this.camera.position, r0 = p.length();
-      this.camera.fov = mix(24, AWAY_FOV);
+      this.camera.fov = mix(24, fov1);
       const f = lens(this.camera.fov), r = f * Math.exp(mix(Math.log(r0 / lens(24)), Math.log(Math.hypot(d1, h1) / f1)));
       const up = mix(Math.asin(p.y / r0), Math.atan2(h1, d1)), round = mix(Math.atan2(p.x, p.z), seat.yaw * Math.PI / 180);
       p.set(r * Math.sin(round) * Math.cos(up), r * Math.sin(up), r * Math.cos(round) * Math.cos(up));
@@ -3634,7 +3731,7 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
       cx = mix(cx, seat.x); cy = mix(cy, seat.horizon);
       // Zooming in is the lens alone, from where the camera stands: photo and deck then grow about one point of the page and agree at every
       // step. That point is the record by the needle; it moves to the middle of the free space as it grows, as far as the photo still fills the window.
-      const z = view.z = Math.pow(this.roomZoom, k), ahead = new THREE.Vector3().subVectors(target, p).normalize(), right = new THREE.Vector3().crossVectors(ahead, this.camera.up).normalize();
+      const z = view.z = Math.pow(Math.max(1, this.roomZoom), k), ahead = new THREE.Vector3().subVectors(target, p).normalize(), right = new THREE.Vector3().crossVectors(ahead, this.camera.up).normalize();
       const eye = new THREE.Vector3((C.x + st.x) / 2, REC_TOP, (C.z + st.z) / 2).sub(p), deep = eye.dot(ahead), aim = smooth(Math.min(1, (z - 1) / (ROOM_ZOOM - 1)));
       const place = (n, at, middle, size, room) => {
         const { near: a, photo: b } = seat, from = b ? mix(a[n], b[n]) : 0, long = b ? mix(a[size], b[size]) : room;
@@ -3648,7 +3745,23 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
       this.ground.rotation.y = round;
       // the far edge of our own table
       if (seat.edge) this.board.position.z = -Math.max(24, h1 * f1 / Math.max(4, seat.edge - seat.horizon) - d1);
+      if (this.live && this.liveIn) {
+        // In a room that is there one can turn round, and step back to see all of it. Both start from the picture above
+        const o = this.gaze, back = smooth(Math.max(0, Math.min(1, (1 - this.roomZoom) / (1 - BACK)))) * k, S = this.live.overview, to = new THREE.Vector3().subVectors(target, p), far = to.length();
+        to.normalize();
+        const lean = this.followPointer === false || reduceMotion.matches ? 0 : k; p.addScaledVector(right, (this.pointer.x * 7 + this.sway.x * .25) * lean); p.y += (-this.pointer.y * 3 + this.sway.y * .2) * lean;
+        if (back) {
+          const wide = 2 * Math.atan(Math.tan(S.fov * Math.PI / 360) * Math.max(1, Math.min(1.5, 1.45 / (W / H)))) * 180 / Math.PI;
+          p.lerp(new THREE.Vector3(S.at[0] * this.side, S.at[1], S.at[2]), back); to.lerp(new THREE.Vector3((S.to[0] - S.at[0]) * this.side, S.to[1] - S.at[1], S.to[2] - S.at[2]).normalize(), back).normalize();
+          this.camera.fov += (wide - this.camera.fov) * back; cx += (W / 2 - cx) * back; cy += (H / 2 - cy) * back;
+        }
+        const turn = o.yaw * k, tilt = Math.max(-1.1, Math.min(.95, o.pitch * k)), free = smooth(Math.min(1, Math.hypot(turn, tilt) / .8));
+        cx += (W / 2 - cx) * free; cy += (H / 2 - cy) * free;
+        const lift = Math.max(-1.35, Math.min(1.35, Math.asin(to.y) + tilt)), way = Math.atan2(to.x, to.z) + turn;
+        target.set(Math.sin(way) * Math.cos(lift), Math.sin(lift), Math.cos(way) * Math.cos(lift)).multiplyScalar(far).add(p); near = Math.min(near, 14);
+      }
     }
+    this.camera.far = this.live && this.liveIn ? 2600 : 900;
     this.camera.lookAt(target);
     this.camera.aspect = W / H;
     this.camera.near = near;
@@ -3803,6 +3916,12 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
     }
     for (const m of [...this.mirrors, this.tableMirror]) m.u.uMirrorOn.value = T.ao && m.state ? (this.glow || 1) / m.state.glow : 0;        // a fire's flicker needs no new picture
     SKY.uFromView.value.copy(cam.matrixWorld);
+    if (this.live && this.liveIn) {
+      const L = this.live, d = cam.position.distanceTo(this.stood ||= new THREE.Vector3(0, 3, 0)), up1 = 1 - smooth(Math.max(0, Math.min(1, (this.away - .15) / .75)));
+      L.setSize(this.sceneRT.width, this.sceneRT.height); L.update(this.liveLate || 0, cam); this.liveLate = 0;
+      L.render(cam, { at: d, blur: this.T.ao || up1 > .5 ? .0016 + (this.softness ?? .02) * up1 : 0 });
+      const u = this.backU; u.tRoom.value = L.post.picture; u.tBloom.value = L.post.bloom; u.tDepth.value = L.post.depth;
+    }
     r.setRenderTarget(this.sceneRT); r.render(this.scene, cam);
     if (this.ground.visible) this.prime = false;
     this.shadowed = this.shadowEpoch;
@@ -3960,7 +4079,9 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
       this[key] = v + a * dt;
       return x + this[key] * dt;
     };
+    this.stepLive(dt, calm);
     this.stepRig(dt, calm);
+    if (this.live && this.liveIn && (!calm || this.liveIn < 1)) { this.lively = true; this.liveLate = (this.liveLate || 0) + dt; }
     // stylus lamp: pops up on a spring, swings to the needle, then the filament warms up
     this.lampUp = Math.max(0, Math.min(1.08, spring('lampVel', this.lampUp ?? 1, this.lamp ? 1 : 0, 70)));
     // retracted, the head rests just above its collar (collar top .5 + shell radius .6), level
@@ -4081,7 +4202,8 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
     this.tableU.uShown.value = smooth(Math.max(0, Math.min(1, (out - .18) / .2)));
     this.tableU.uReach.value = out >= 1 ? 1e5 : 30 * Math.exp(5 * grown ** 4);
     const over = smooth(Math.max(0, Math.min(1, (out - .3) / .48)));
-    for (const [q, o] of this.soft) { q.material.opacity = o * (1 - over); q.visible = over < 1; }
+    const own = this.seat?.shaded ? this.liveIn : 0;
+    for (const [q, o] of this.soft) { q.material.opacity = o * (1 - over) * (1 - own); q.visible = over < 1 && own < 1; }
     if (this.regionAnim) {
       const a = this.regionAnim;
       a.t += dt;
@@ -4092,7 +4214,7 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
 
     // full frame rate while anything moves faster than the camera drift; see loop()
     this.ledsNow = Object.values(this.ledLevel).reduce((x, y, i) => x + y * (i + 1), 0);          // one going out as another comes on is a change too
-    const moving = [this.armAngle, this.lift, this.lidOpen, this.knob.rotation.y, this.fader?.position.z ?? 0, this.selector?.rotation.y ?? 0, this.lampUp, this.lampLevel, this.strobeLevel, this.ledsNow, this.zoom, this.roomZoom, this.tableIn, this.showcase, this.pointer.x, this.pointer.y];
+    const moving = [this.armAngle, this.lift, this.lidOpen, this.knob.rotation.y, this.fader?.position.z ?? 0, this.selector?.rotation.y ?? 0, this.lampUp, this.lampLevel, this.strobeLevel, this.ledsNow, this.zoom, this.roomZoom, this.tableIn, this.showcase, this.pointer.x, this.pointer.y, this.gaze.yaw, this.gaze.pitch];
     const prev = this.movingPrev;
     this.movingPrev = moving;
     this.busy = this.platterVel > .3 || !!this.recordSwap || !!this.regionAnim || !!this.awayAnim || !!this.seatAnim || !!this.tableNext || this.fading || !!this.pressing || !!this.dragArm || !!this.dragPitch || !!this.dragVol

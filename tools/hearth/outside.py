@@ -43,10 +43,12 @@ def build(seed=4):
     kinds = []
     for name in ('fir_tree_01', 'fir_sapling'):
         objs = ph_model(name, '1k')
+        if name == 'fir_tree_01':                                                                   # seven million triangles for three trees: one will do
+            objs.sort(key=lambda o: len(o.data.polygons)); [bpy.data.meshes.remove(o.data) for o in objs[1:]]; objs = objs[:1]
         for m in {m for o in objs for m in o.data.materials}: snowy(m)
         lo, hi = bounds(objs); print(name, [round(x, 2) for x in hi - lo], tris(objs), len(objs)); kinds.append((objs, hi - lo))
     def plant(kind, x, y, height):
-        objs, d = kinds[kind]; o = objs[rnd.randrange(len(objs))] if kind == 1 else None
+        objs, d = kinds[kind]; o = objs[rnd.randrange(len(objs))]
         group = [o] if o else objs; lo, hi = bounds(group); s = height / (hi.z - lo.z); c = Vector(((lo.x + hi.x) / 2, (lo.y + hi.y) / 2, lo.z))
         hit, p, *_ = ground.ray_cast((x, y, 40), (0, 0, -1)); z = p.z if hit else 0
         Mx = Matrix.Translation((x, y, z - .05)) @ Matrix.Rotation(rnd.uniform(0, 6.3), 4, 'Z') @ Matrix.Scale(s, 4) @ Matrix.Translation(-c)
@@ -66,14 +68,28 @@ def build(seed=4):
     return sc
 
 
+def develop(exr, out):
+    """Mist, and the picture as the page wants it: sRGB, its brightness left to the page."""
+    import OpenEXR
+    from PIL import Image, ImageFilter
+    with OpenEXR.File(exr) as f:
+        ch = {}
+        for p in f.parts: ch.update({f'{p.header.get("name", "")}|{k}': v.pixels for k, v in p.channels.items()})
+    c = next(v for k, v in ch.items() if 'Combined' in k).astype(np.float32); m = next(v for k, v in ch.items() if 'Mist' in k).astype(np.float32); m = m[..., 0] if m.ndim == 3 else m
+    # trees and snow without the sky behind them: along a twig both are in one pixel, and only the twig stands in the mist
+    h, w = m.shape; al = np.clip(c[..., 3:4], 0, 1); solid = np.maximum(al, 1e-3); tree = c[..., :3] / solid; far = np.clip((m[..., None] - (1 - al)) / solid, 0, 1)
+    up = (np.arange(h) + .5) / h; lift = np.tan(np.radians(4)) + (.5 - up) * 2 * np.tan(np.radians(37)) * h / w; z = np.clip(np.sin(np.arctan(lift)), 0, 1)
+    sky = np.stack([np.interp(z, (0, .07, .2, .45), v) for v in ((.52, .40, .23, .115), (.50, .44, .33, .19), (.60, .60, .55, .39))], -1)[:, None, :].astype(np.float32); foot = np.array([.40, .42, .56], np.float32)
+    a = far ** 1.15 * .80; c = (tree * 1.12 * (1 - a) + foot * a) * al + sky * (1 - al); s = np.clip(np.where(c <= .0031308, c * 12.92, 1.055 * np.clip(c, 0, 1) ** (1 / 2.4) - .055), 0, 1)
+    s += (np.random.default_rng(1).random(s.shape) - .5) / 255; im = Image.fromarray((np.clip(s, 0, 1) * 255 + .5).astype(np.uint8)); im.save(out + '.webp', quality=86, method=6, use_sharp_yuv=True); im.save(out + '.png'); print('developed', im.size)
+
+
 if __name__ == '__main__':
     out = sys.argv[1]; W = int(sys.argv[2]) if len(sys.argv) > 2 else 1536; sc = build()
     cam = bpy.data.objects.new('c', bpy.data.cameras.new('c')); sc.collection.objects.link(cam); sc.camera = cam; cam.location = (0, 0, 1.75); cam.rotation_euler = (math.radians(94), 0, 0); cam.data.angle = math.radians(74)
-    sc.render.engine = 'CYCLES'; sc.cycles.samples = 64; sc.cycles.use_denoising = True; sc.render.threads_mode = 'FIXED'; sc.render.threads = 3; sc.cycles.transparent_max_bounces = 24
+    sc.render.engine = 'CYCLES'; sc.cycles.samples = 64; sc.cycles.use_denoising = True; sc.render.threads_mode = 'FIXED'; sc.render.threads = 2; sc.cycles.transparent_max_bounces = 24; sc.render.film_transparent = True
     sc.render.resolution_x, sc.render.resolution_y = W, W * 5 // 8
-    sc.render.image_settings.file_format = 'OPEN_EXR_MULTILAYER' if hasattr(sc.render.image_settings, 'media_type') is False else sc.render.image_settings.file_format
-    # colour and distance, joined here with numpy: mist is only a mix toward the sky's pale foot
-    sc.view_settings.view_transform = 'Raw'; import tempfile, os
-    try: sc.render.image_settings.media_type = 'MULTI_LAYER_IMAGE'
-    except Exception: pass
-    sc.render.image_settings.file_format = 'OPEN_EXR_MULTILAYER'; exr = out + '.exr'; sc.render.filepath = exr; bpy.ops.render.render(write_still=True); print('exr', os.path.exists(exr))
+    # colour and distance are joined here: mist is only a mix toward the sky's pale foot
+    sc.view_settings.view_transform = 'Raw'; sc.render.image_settings.media_type = 'MULTI_LAYER_IMAGE'; sc.render.image_settings.file_format = 'OPEN_EXR_MULTILAYER'; sc.render.image_settings.color_depth = '16'
+    sc.render.filepath = out + '.exr'; bpy.ops.render.render(write_still=True); print('rendered', flush=True)
+    develop(out + '.exr', out)

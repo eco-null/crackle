@@ -16,17 +16,20 @@ def light(name, kind, at, energy, color, size):
     o = bpy.data.objects.new(name, L); o.location = at; bpy.context.scene.collection.objects.link(o); return o
 
 
+BULBS, WICKS = 2.1, .9                                   # everything that shines, against what the lamps say of themselves; watts of a candle
+
+
 def lights(fire=1., lamps=1., sky=1., only=None):
-    """The fire's three flames (230 W together), the bulbs, the candles, and the dusk outside. only: one flame."""
+    """The fire's three flames (250 W together), the bulbs, the candles, and the dusk outside. only: one flame."""
     sc = bpy.context.scene; made = []
     for i, (x, y) in enumerate(FLAMES):
         if only is not None and i != only: continue
         for z, e, s in ((.13, .45, .085), (.27, .38, .07), (.42, .17, .045)):
-            made.append(light(f'fire{i}', 'POINT', (FX + x, 3.955 + y, HEARTH + z), 230 * fire * e / (3 if only is None else 1), FIRE, s))
-    for at, w, _ in json.loads(sc['lamps']): made.append(light('bulb', 'POINT', at, w * lamps, LAMP, .032))
-    for x, y, z, h in json.loads(sc['candles']): made.append(light('candle', 'POINT', (x, y, z + h * .6), .5 * lamps, (1., .52, .20), .008))
+            made.append(light(f'fire{i}', 'POINT', (FX + x, 3.955 + y, HEARTH + z), 250 * fire * e / (3 if only is None else 1), FIRE, s))
+    for at, w, _, *r in json.loads(sc['lamps']): made.append(light('bulb', 'POINT', at, w * lamps * BULBS, LAMP, r[0] if r else .032))
+    for x, y, z, h in json.loads(sc['candles']): made.append(light('candle', 'POINT', (x, y, z + h * .6), WICKS * lamps, (1., .52, .20), .008))
     w = bpy.data.worlds.get('dusk') or bpy.data.worlds.new('dusk'); sc.world = w; w.use_nodes = True; nt = w.node_tree; nt.nodes.clear()
-    out = nt.nodes.new('ShaderNodeOutputWorld'); bg = nt.nodes.new('ShaderNodeBackground'); nt.links.new(bg.outputs[0], out.inputs[0]); bg.inputs[0].default_value = (*SKY, 1); bg.inputs[1].default_value = .55 * sky
+    out = nt.nodes.new('ShaderNodeOutputWorld'); bg = nt.nodes.new('ShaderNodeBackground'); nt.links.new(bg.outputs[0], out.inputs[0]); bg.inputs[0].default_value = (*SKY, 1); bg.inputs[1].default_value = .75 * sky
     return made
 
 
@@ -43,4 +46,4 @@ if __name__ == '__main__':
     bpy.ops.wm.open_mainfile(filepath=sys.argv[1]); lights(); glow(1.8)
     names = sys.argv[3].split(',') if len(sys.argv) > 3 else list(VIEWS); spp = int(sys.argv[4]) if len(sys.argv) > 4 else 40; W = int(sys.argv[5]) if len(sys.argv) > 5 else 960
     for n in names:
-        t = time.time(); at, look, fov = VIEWS[n]; preview(f'{sys.argv[2]}_{n}.jpg', at, look, fov, size=(W, W * 9 // 16), spp=spp, exposure=.55, threads=3); print(n, round(time.time() - t, 1), 's', flush=True)
+        t = time.time(); at, look, fov = VIEWS[n]; preview(f'{sys.argv[2]}_{n}.jpg', at, look, fov, size=(W, W * 9 // 16), spp=spp, exposure=.9, threads=2); print(n, round(time.time() - t, 1), 's', flush=True)

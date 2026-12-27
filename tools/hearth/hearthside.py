@@ -134,6 +134,7 @@ def curve(pts, n):
 
 
 SQUARE = np.array([(-.62, -1), (.62, -1), (1, -.62), (1, .62), (.62, 1), (-.62, 1), (-1, .62), (-1, -.62)])
+SHARP = np.array([(-.86, -1), (.86, -1), (1, -.86), (1, .86), (.86, 1), (-.86, 1), (-1, .86), (-1, -.86)])
 def ring(k): a = np.arange(k) * TAU / k; return np.stack([np.cos(a), np.sin(a)], -1)
 
 
@@ -223,10 +224,11 @@ class Section:
     """Outline of a log as it comes off the block: a round, or a wedge of the trunk (half, quarter, sixth, slab). Counter-clockwise, metres, the
     origin at its middle. tag: 0 bark, 1 and up split faces; pith: middle of the year rings; R(angle): the trunk's own outline."""
     N = 720
-    def __init__(s, kind, R, seed):
-        rng = np.random.default_rng(seed); s.kind, s.r0 = kind, R
-        amp = rng.normal(0, 1, 5) * np.array([.035, .022, .014, .008, .006]); ph = rng.random(5) * TAU
-        s.R = lambda a: R * (1 + sum(m * np.cos((i + 2) * a + p) for i, (m, p) in enumerate(zip(amp, ph))))
+    def __init__(s, kind, R, seed, trunk=None):
+        rng = np.random.default_rng(seed); s.kind, s.r0 = kind, R; tr, phi, fl = trunk or (seed, 0., 1); q = np.random.default_rng(tr)          # trunk: whose outline it is, and how far round
+        amp = q.normal(0, 1, 5) * np.array([.035, .022, .014, .008, .006]); ph = q.random(5) * TAU
+        if trunk is None: rng = q
+        s.R = lambda a: R * (1 + sum(m * np.cos((i + 2) * (fl * a + phi) + p) for i, (m, p) in enumerate(zip(amp, ph))))
         if kind == 'round':
             a = np.arange(2000) * TAU / 2000; P = np.stack([np.cos(a), np.sin(a)], -1) * s.R(a)[:, None]; t = np.zeros(2000, int); corners = []
         else:
@@ -282,6 +284,7 @@ FIRE_POSE = [((-0.044, 0.1083, 0.1408), (0.9188, -0.3944, -0.0004, 0.0156)),
              ((-0.1147, -0.0073, 0.2393), (0.4044, 0.8263, 0.344, 0.1878)),
              ((0.0483, -0.072, 0.259), (0.8976, 0.3348, 0.1004, -0.2686)),
              ((0.1273, 0.0201, 0.209), (0.5036, -0.798, 0.1817, 0.2766))]
+FIRE_END = (Log('round', .029, .15, 58, bend=.004), ((.148, -.216, .0335), (.957, .19, .03, .215)))
 def fire_shapes(): return [Log(k, R, L, sd, bend=.010, twist=.12) for k, R, L, sd in FIRE_LOGS]
 A = 2048; ROW, LINE, STRIP, CAP = 340, 332, 1504, 252          # the logs' picture: six rows, each a log's skin and its two ends
 
@@ -335,8 +338,8 @@ def log_picture(lg, pose, others, seed, bark=0., raw=0.):
     bc = bkc / bkc.mean() * np.array([.075, .050, .036]) * (.55 + .45 * smooth(-1, 1, bkh))[..., None]; C = mix(C, mix(bc, (.020, .0175, .016), .25 + .65 * burn), hasb)
     # ash: dust on what looks up, whitest along the edges of the blocks where the char has burnt through
     edge = np.exp(-(np.clip(d - wide, 0, 1) / .0021)) * (1 - crack); fall = smooth(-.15, .95, up + .28 * nz(.03, .04, 14, 3))
-    ash = np.clip(fall * (.42 + .95 * edge) * smooth(-.8, .9, nz(.022, .03, 15, 4)) * (.35 + .65 * burn) + .75 * edge * smooth(.25, .7, hot) * smooth(-.3, .8, nz(.012, .012, 16, 2)), 0, 1)
-    ash *= .85 + .15 * nz(.0012, .0012, 17); ac = mix((.30, .285, .27), (.60, .585, .56), smooth(-1, 1, nz(.01, .015, 18, 3))); C = mix(C, ac, np.clip(ash, 0, .93)); H = H + .0005 * ash
+    ash = np.clip(fall * (.50 + 1.15 * edge) * smooth(-.8, .9, nz(.022, .03, 15, 4)) * (.35 + .65 * burn) + .75 * edge * smooth(.25, .7, hot) * smooth(-.3, .8, nz(.012, .012, 16, 2)), 0, 1)
+    ash *= .85 + .15 * nz(.0012, .0012, 17); ac = mix((.33, .315, .30), (.68, .665, .64), smooth(-1, 1, nz(.01, .015, 18, 3))); C = mix(C, ac, np.clip(ash, 0, .93)); H = H + .0005 * ash
     # glow
     seam = np.exp(-(d / (wide * 1.25 + .0004)) ** 2); hot = np.clip(hot, 0, 1.15); skin = smooth(.52, 1.05, hot) * np.clip(.48 + .26 * nz(.009, .009, 19, 3) + .20 * (blk - .5), 0, 1)
     G = np.clip(smooth(.10, .80, hot) * (.92 * seam + .30 * crack2) + skin * (1 - .55 * edge), 0, 1) * (1 - .55 * np.clip(ash, 0, 1) * (1 - seam))
@@ -397,18 +400,20 @@ def fire_pictures():
 
 
 def burning_logs():
-    """The six logs as one mesh with the material 'fire_logs'."""
+    """The six logs and a half-burnt end that rolled out in front, as one mesh with the material 'fire_logs'."""
     c, n, r, g, hz = fire_pictures(); Hs = np.load(hz); B = Parts(); ns, nx = 30, 33
-    for i, (lg, p) in enumerate(zip(fire_shapes(), FIRE_POSE)):
-        rng = np.random.default_rng(900 + i); sec = lg.sec; j = sec.pick(ns); m = len(j); L = lg.L; low = Hs[f'h{i}']; e = .006
-        x = np.r_[-L / 2 + .0015, np.linspace(-L / 2 + e, L / 2 - e, nx), L / 2 - .0015]; X = np.array(lg.at(j, x)[0]); Nn = lg.at(j, x)[1]
-        q = ndi.map_coordinates(low, np.meshgrid(j / sec.N * LINE - .5, (x / L + .5) * STRIP - .5, indexing='ij'), order=1, mode='grid-wrap'); X = X + Nn * q[..., None]
+    for i, (lg, p) in enumerate([*zip(fire_shapes(), FIRE_POSE), FIRE_END]):
+        stub = i == 6; i = 4 if stub else i; nx = 13 if stub else 33          # the end wears the first part of the thin round's skin
+        rng = np.random.default_rng(900 + i + 50 * stub); sec = lg.sec; j = sec.pick(ns); m = len(j); L = lg.L; low = Hs[f'h{i}']; e = .006
+        x = np.r_[-L / 2 + .0015, np.linspace(-L / 2 + e, L / 2 - e, nx), L / 2 - .0015]; X = np.array(lg.at(j, x)[0]); Nn = lg.at(j, x)[1]; tx = (x / L + .5) * (L / .45 * .92 if stub else 1.) + (.03 if stub else 0.)
+        q = ndi.map_coordinates(low, np.meshgrid(j / sec.N * LINE - .5, tx * STRIP - .5, indexing='ij'), order=1, mode='grid-wrap'); X = X + Nn * q[..., None]
+        if stub: ax = X.mean(0, keepdims=True); X[..., 1:] = (ax + (X - ax) * (1 - .62 * smooth(-.01, L / 2, x))[None, :, None] * (1 + .10 * rng.standard_normal((m, 1, 1)) * smooth(0, L / 2, x)[None, :, None]))[..., 1:]          # eaten to a point
         rag = ndi.gaussian_filter1d(rng.normal(0, .0045, (m, 2)), 1.2, axis=0, mode='wrap')                                    # burnt ends are never flat
         for a, (k, sg) in enumerate(((0, -1), (-1, 1))):
             mid = X[:, k].mean(0); X[:, k] = mid + (X[:, k] - mid) * .955; X[:, k, 0] += rag[:, a]; X[:, k + (1 if a == 0 else -1), 0] += rag[:, a]
         V = X.transpose(1, 0, 2).reshape(-1, 3); nn = len(x); F = grid_faces(nn, m, True); jj = np.r_[j, j[0] + sec.N] / sec.N; U = []
         # the corners' order in grid_faces: (row, i), (row, i+1), (row+1, i+1), (row+1, i); here a row is a place along the log
-        fx = lambda a: (4 + (x[a] / L + .5) * STRIP) / A; fy = lambda b: (i * ROW + 4 + jj[b] * LINE) / A
+        fx = lambda a: (4 + tx[a] * STRIP) / A; fy = lambda b: (i * ROW + 4 + jj[b] * LINE) / A
         for a in range(nn - 1):
             for b in range(m): U += [(fx(a), fy(b)), (fx(a), fy(b + 1)), (fx(a + 1), fy(b + 1)), (fx(a + 1), fy(b))]
         E = abs(sec.pts).max() * 1.12; F, U = list(F), list(map(tuple, U)); base = len(V); Vc = []
@@ -440,9 +445,9 @@ def fire_grate():
 
 BED = 1024                                                       # the embers' picture: left the ash bed seen from above, right sixteen kinds of coal
 def bed_height(x, y):
-    """The heap of ash and embers under the grate."""
-    a = np.arctan2(y / .205, x / .345); r = np.hypot(x / .345, y / .205) / (1 + .07 * np.sin(3 * a + 1) + .05 * np.sin(5 * a + 4) + .04 * np.sin(8 * a))
-    h = .052 * np.clip(1 - r ** 2.2, 0, 1) ** .9 * (1 + .16 * np.sin(17 * x + 1.) * np.cos(23 * y + 2) + .10 * np.sin(41 * x) * np.sin(37 * y + 1))
+    """The heap of ash and embers under the grate; it has run out toward the room. Returns height and how far out a point lies (1 = the edge)."""
+    ry = np.where(np.asarray(y) > 0, .212, .247); a = np.arctan2(y / ry, x / .385); r = np.hypot(x / .385, y / ry) / (1 + .060 * np.sin(3 * a + 1) + .045 * np.sin(5 * a + 4) + .035 * np.sin(8 * a) + .02 * np.sin(13 * a + 2))
+    h = .060 * np.clip(1 - r ** 1.9, 0, 1) ** 1.05 * (1 + .15 * np.sin(17 * x + 1.) * np.cos(23 * y + 2) + .10 * np.sin(41 * x) * np.sin(37 * y + 1))
     return np.where(r < 1, h, 0), r
 
 
@@ -450,18 +455,20 @@ def ember_pictures():
     names = ['embers_c.png', 'embers_n.png', 'embers_r.png', 'embers_g.png', 'embers_h.npz']
     def draw():
         n = BED; px = .80 / n; y, x = np.meshgrid((np.arange(n) + .5) * px - .40, (np.arange(n) + .5) * px - .40, indexing='ij'); base, r = bed_height(x, y); rng = np.random.default_rng(5)
-        nz = lambda s, k, o=1: noise(n, n, s / px, s / px, 500 + k, o); heat = np.clip(1.15 - 1.25 * r + .22 * nz(.06, 1, 3), 0, 1.1)
-        ash = mix((.26, .25, .235), (.60, .585, .56), smooth(-1.4, 1.2, nz(.05, 2, 4))); C = mix(ash, (.045, .040, .037), smooth(.6, 1.9, nz(.03, 3, 4)) * .75); C = C * (1 + .10 * nz(.0016, 4, 2))[..., None]
-        H = .0022 * nz(.02, 5, 4) + .0004 * nz(.002, 6); G = np.clip(smooth(.55, 1.05, heat) * smooth(-.2, 1.4, nz(.022, 7, 3)) * .8, 0, 1); R = np.full((n, n), .96)
-        for _ in range(1500):                                      # coals half sunk in the ash, big in the middle, crumbs outside
-            t, q = rng.random() * TAU, rng.random() ** .6 * 1.12; cx, cy = .345 * q * math.cos(t), .205 * q * math.sin(t); s = min(.019, .0035 + rng.gamma(1.6, .0032) * (1.25 - .6 * q)); m = int(s * 1.6 / px) + 2
-            i, j = int((cy + .40) / px), int((cx + .40) / px); a = slice(max(i - m, 0), i + m), slice(max(j - m, 0), j + m); dx, dy = x[a] - cx, y[a] - cy; k = rng.integers(3, 6); ph = rng.random(k) * TAU
-            f = np.max([(dx * math.cos(b) + dy * math.sin(b)) / (s * u) for b, u in zip(np.arange(k) * TAU / k + ph * .35, rng.uniform(.7, 1.15, k))], 0); on = smooth(1.02, .90, f); top = np.sqrt(np.clip(1 - f, 0, 1)) * s * .55 + s * .10
+        nz = lambda s, k, o=1: noise(n, n, s / px, s / px, 500 + k, o); heat = np.clip(1.15 - 1.25 * np.hypot(x / .33, (y - .025) / np.where(y > .025, .16, .15)) ** 1.15 + .24 * nz(.06, 1, 3), 0, 1.1)          # it burns under the logs; what has run out in front is ash
+        ash = mix((.38, .368, .35), (.70, .688, .665), smooth(-1.4, 1.2, nz(.05, 2, 4))); C = mix(ash, (.075, .068, .063), smooth(.9, 2.3, nz(.03, 3, 4)) * .7); C = C * (1 + .10 * nz(.0016, 4, 2))[..., None]
+        H = .0030 * nz(.022, 5, 4) + .0006 * nz(.003, 6, 2); G = np.clip(smooth(.55, 1.05, heat) * smooth(-.2, 1.4, nz(.022, 7, 3)) * .8, 0, 1); R = np.full((n, n), .96)
+        for _ in range(1100):                                      # coals half sunk in the ash, big in the middle, crumbs outside
+            t, q = rng.random() * TAU, rng.random() ** .6 * 1.12; cx, cy = .375 * q * math.cos(t), .226 * q * math.sin(t) - .012; s = min(.019, .0035 + rng.gamma(1.6, .0032) * (1.25 - .6 * q)); m = int(s * 1.6 / px) + 2
+            i, j = int((cy + .40) / px), int((cx + .40) / px)
+            if not (m < i < n - m and m < j < n - m): continue
+            a = slice(max(i - m, 0), i + m), slice(max(j - m, 0), j + m); dx, dy = x[a] - cx, y[a] - cy; k = rng.integers(3, 6); ph = rng.random(k) * TAU
+            f = np.sum([np.clip((dx * math.cos(b) + dy * math.sin(b)) / (s * u), 0, 3) ** 4 for b, u in zip(np.arange(k) * TAU / k + ph * .35, rng.uniform(.7, 1.15, k))], 0) ** .25 * (1 + .07 * nz_g[a]); on = smooth(1.04, .84, f); top = np.sqrt(np.clip(1 - f, 0, 1)) * s * .55 + s * .10
             hot = np.clip(heat[a].mean() + rng.normal(-.08, .30), 0, 1); H[a] = mix(H[a], np.maximum(H[a], H[a].mean() + top), on); fl = rng.uniform(.25, .95)
             cc = mix((.019, .0175, .0165), (.42, .405, .385), np.clip(fl * smooth(-.9, 1.1, nz_c[a]) * smooth(.0, .32, 1 - f) * (.55 + .45 * smooth(.1, .8, q)) + .05, 0, 1)); C[a] = mix(C[a], cc, on); R[a] = mix(R[a], np.full_like(f, .72 + .2 * fl), on)
-            e = np.exp(-np.clip(1 - f, 0, 1) / .16); g = np.clip(hot * 1.35 - .30, 0, 1) * (.30 + .7 * e + .25 * nz_g[a]); G[a] = np.clip(mix(G[a] * (1 - .25 * on), g, on), 0, 1)
-        dust = smooth(-.2, 1.5, nz(.045, 9, 4)) * (1 - .8 * smooth(.15, .5, G)); C = mix(C, mix((.30, .29, .275), (.62, .605, .58), smooth(-1, 1, nz(.004, 10, 3))), .62 * dust)          # powder over everything
-        under = np.clip(ndi.gaussian_filter(H, 4) - H, 0, .003) / .003; C = C * (1 - .55 * under)[..., None]; soot = smooth(1.06, .74, r + .05 * nz(.03, 8, 3)); C = mix((.022, .020, .019), C, .12 + .88 * soot)
+            e = np.exp(-np.clip(1 - f, 0, 1) / .16); g = np.clip(hot * 1.35 - .30, 0, 1) * np.clip(.16 + .85 * e + .30 * nz_g[a], 0, 1); G[a] = np.clip(mix(G[a] * (1 - .25 * on), g, on), 0, 1)
+        dust = smooth(-1.0, 1.0, nz(.045, 9, 4) + .8 * smooth(.45, .9, r)) * (1 - .8 * smooth(.15, .5, G)); C = mix(C, mix((.44, .428, .41), (.76, .748, .725), smooth(-1, 1, nz(.004, 10, 3))), .86 * dust)          # powder over everything
+        under = np.clip(ndi.gaussian_filter(H, 4) - H, 0, .003) / .003; C = C * (1 - .55 * under)[..., None]; soot = smooth(1.02, .74, r + .09 * nz(.035, 8, 4) + .03 * nz(.004, 11, 2)); C = mix((.022, .020, .018), C, .06 + .94 * soot)
         CC, NN, RR, GG = np.full((n, 2 * n, 3), .03), np.full((n, 2 * n, 3), (.5, .5, 1.)), np.full((n, 2 * n), .9), np.zeros((n, 2 * n))
         low = ndi.gaussian_filter(H, .0085 / px); CC[:, :n], NN[:, :n], RR[:, :n], GG[:, :n] = C, normal_map(H - low, px, (False, False)), R, G * smooth(1.0, .75, r)
         t = 256; q = .045 / t                                        # sixteen coals, hottest first (row by row from below)
@@ -469,7 +476,7 @@ def ember_pictures():
             hot = 1.05 - k / 15 * 1.05; z = lambda s, i, o=1: noise(t, t, s / q, s / q, 700 + 20 * k + i, o); v, u = np.meshgrid(np.arange(t) * q, np.arange(t) * q, indexing='ij')
             d, b, _, _ = alligator(u, v, t * q, 800 + k, (.012, .009)); w = .0003 + .0004 * smooth(-1, 1, z(.01, 1)); cr = 1 - smooth(w * .4, w * 1.8, d); fl = np.clip(smooth(-.3, 1.2, z(.009, 2, 4) + .5 * (hot > .3) - .35 * (hot > .75)) * .9 + .1 * z(.001, 3), 0, 1) * (1 - .6 * cr)
             c = mix(mix((.016, .0145, .0135), (.045, .041, .038), smooth(.0006, .004, d)), (.44, .425, .40), fl * .85); h = .0009 * np.sqrt(np.clip(d / .003, 0, 1)) - .0011 * cr + .0004 * z(.004, 4, 3) + .0003 * fl
-            g = np.clip(hot, 0, 1) ** 1.3 * np.clip(.95 * np.exp(-(d / (w * 2.2 + .0004)) ** 2) + smooth(.35, 1, hot) * (.62 + .22 * z(.007, 5, 3)), 0, 1) * (1 - .55 * fl)
+            g = np.clip(hot, 0, 1) ** 1.3 * np.clip(.95 * np.exp(-(d / (w * 2.2 + .0004)) ** 2) + smooth(.35, 1, hot) * (.44 + .22 * z(.007, 5, 3)), 0, 1) * (1 - .55 * fl)
             sl = slice(k // 4 * t, k // 4 * t + t), slice(n + k % 4 * t, n + k % 4 * t + t); CC[sl], NN[sl], RR[sl], GG[sl] = c, normal_map(h, q), np.clip(.72 + .25 * fl, 0, 1), g
         save(names[0], CC, True); save(names[1], NN); save(names[2], RR); save(names[3], GG); np.savez_compressed(os.path.join(GEN, names[4]), h=low.astype(np.float32))
     nz_c = noise(BED, BED, 8, 8, 531, 3); nz_g = noise(BED, BED, 9, 9, 532, 2)
@@ -503,11 +510,12 @@ def coal(size, k, seed):
 def embers():
     """Glowing coals and ash: the heap on the hearth, pieces lying on it and on the bars between the logs. Material 'fire_embers'."""
     c, n, r, g, hz = ember_pictures(); low = np.load(hz)['h']; B = Parts(); m = pbr('fire_embers', color=c, normal=n, rough=r); m.name = 'fire_embers'; glowing(m, g, 3.2)
-    nr, na = 11, 44; V, F, U = [(0, 0, 0)], [], []
+    nr, na = 14, 54; V, F, U = [(0, 0, 0)], [], []
     for i in range(1, nr + 1):
-        for j in range(na): a = j * TAU / na; q = i / nr * 1.06; V.append((.345 * q * math.cos(a) * (1 + .07 * math.sin(3 * a + 1)), .205 * q * math.sin(a) * (1 + .05 * math.sin(5 * a + 4)), 0))
-    V = np.array(V, float); V[:, 2] = bed_height(V[:, 0], V[:, 1])[0]; e = np.linalg.norm(V[:, :2] / (.345, .205), axis=1)
-    V[:, 2] += sample(low, (V[:, 1] + .40) / .80 * BED - .5, (V[:, 0] + .40) / .80 * BED - .5, False) * smooth(1.0, .8, e); V[:, 2] = np.clip(V[:, 2], 0, 1) + .0012 * smooth(1.06, .98, e)
+        for j in range(na):
+            a = j * TAU / na; q = i / nr * 1.03; x, y = .385 * q * math.cos(a), (.212 if math.sin(a) > 0 else .247) * q * math.sin(a); f = q / max(float(bed_height(np.array(x), np.array(y))[1]), 1e-6); V.append((np.clip(x * f, -.398, .398), np.clip(y * f, -.29, .24), 0))
+    V = np.array(V, float); V[:, 2] = bed_height(V[:, 0], V[:, 1])[0]; e = bed_height(V[:, 0], V[:, 1])[1]
+    V[:, 2] += sample(low, (V[:, 1] + .40) / .80 * BED - .5, (V[:, 0] + .40) / .80 * BED - .5, False) * smooth(1.0, .8, e); V[:, 2] = np.clip(V[:, 2], 0, 1) + .0014 * smooth(1.03, .97, e)
     for j in range(na):
         k = (j + 1) % na; F.append((0, 1 + j, 1 + k)); F += [(1 + i * na + j, 1 + (i + 1) * na + j, 1 + (i + 1) * na + k, 1 + i * na + k) for i in range(nr - 1)]
     for f in F: U += [((V[i, 0] + .40) / .80 / 2, (V[i, 1] + .40) / .80) for i in f]
@@ -518,18 +526,644 @@ def embers():
         V, F, U = coal(size, k, s); t = int(np.clip(round((1 - hot) * 15 + rng.normal(0, 1.2)), 0, 15)); u = (U * .96 + .02 + (t % 4, t // 4)) / 4; B.add(V + (x, y, z), F, np.stack([.5 + u[:, 0] / 2, u[:, 1]], -1))
     n1 = 0
     while n1 < 74:                                                    # on the heap
-        a, q = rng.random() * TAU, rng.random() ** .55 * 1.05; x, y = .335 * q * math.cos(a), .20 * q * math.sin(a); s = rng.uniform(.016, .042) * (1.1 - .35 * q); z = float(bed_height(np.array(x), np.array(y))[0])
-        put(s, 3 if s > .032 else 2, x, y, z + s * .24, 1.05 - .95 * q + rng.normal(0, .12), 1000 + n1); n1 += 1
+        a, q = rng.random() * TAU, rng.random() ** .55 * 1.05; x, y = .365 * q * math.cos(a), .218 * q * math.sin(a) - .012; s = rng.uniform(.016, .042) * (1.1 - .35 * q); z = float(bed_height(np.array(x), np.array(y))[0])
+        put(s, 3 if s > .036 else 2, x, y, z + s * .24, 1.05 - .95 * q + rng.normal(0, .12), 1000 + n1); n1 += 1
     n2 = tries = 0
     while n2 < 34 and tries < 4000:                                   # caught on the bars, between and under the logs
-        tries += 1; b = bars[rng.integers(6)]; x, y, s = b + rng.normal(0, .012), rng.uniform(-.135, .14), rng.uniform(.020, .038); z = .090 + s * .34
+        tries += 1; b = bars[rng.integers(1, 5)]; x, y, s = b + rng.normal(0, .012), rng.uniform(-.135, .14), rng.uniform(.020, .038); z = .090 + s * .34
         if not s * .22 < cloud.query((x, y, z))[0] < s * .9 + .02: continue
-        put(s, 3 if s > .030 else 2, x, y, z, .95 - 2.2 * max(0, abs(x) - .16) + rng.normal(0, .1), 2000 + n2); n2 += 1
-    for i in range(26):                                               # crumbs that rolled off
-        a, q = rng.random() * TAU, rng.uniform(.95, 1.28); put(rng.uniform(.007, .016), 1, .335 * q * math.cos(a), .195 * q * math.sin(a), .004, .12 if rng.random() < .85 else .8, 3000 + i)
+        put(s, 3 if s > .034 else 2, x, y, z, .92 - 3.5 * max(0, abs(x) - .11) + rng.normal(0, .1), 2000 + n2); n2 += 1
+    for i in range(24):                                               # crumbs that rolled off
+        a, q = rng.random() * TAU, rng.uniform(.92, 1.10); put(rng.uniform(.007, .017), 1, .385 * q * math.cos(a), .235 * q * math.sin(a) - .010, .004, .12 if rng.random() < .85 else .8, 3000 + i)
+    for i, (x, y, s, h) in enumerate(((-.115, -.232, .036, .45), (-.075, -.250, .024, .30), (.045, -.243, .030, .62), (.255, -.236, .027, .15), (-.262, -.222, .032, .10), (.300, -.205, .022, .55), (-.180, -.252, .018, .75))): put(s, 3, x, y, float(bed_height(np.array(x), np.array(y))[0]) + s * .28, h, 4000 + i)          # fallen out in front
     return B.object('fire_embers', m, sharp=45)
 
 
 def log_fire():
     """The fire without its flames. Origin: middle of the firebox floor, the room toward -Y. Returns [grate, logs, embers]."""
     return [fire_grate(), burning_logs(), embers()]
+
+
+# ---------------------------------------------------------------- firewood
+#          the cut ends in the picture 'firewood': species and trunk size; the first four rows of a log's look
+TRUNKS = [('oak', .105), ('oak', .120), ('oak', .050), ('birch', .100), ('birch', .048), ('ash', .110), ('oak', .095), ('birch', .052)]
+SPAN_U, SPAN_V = .60, .30                                       # metres of skin in one of the four strips below them
+
+
+def end_picture(k):
+    """A sawn end, seasoned: year rings round the pith, rays, drying checks, saw marks, the bark round it. Radius 1.06 of the trunk to the edge."""
+    kind, r0 = TRUNKS[k]; n = 512; E = r0 * 1.10; px = 2 * E / n; v, u = np.meshgrid((np.arange(n) + .5) * px - E, (np.arange(n) + .5) * px - E, indexing='ij'); nz = lambda s, i, o=1: noise(n, n, s / px, s / px, 9000 + 50 * k + i, o)
+    rng = np.random.default_rng(9000 + k); a = np.arctan2(v, u); rr = np.hypot(u, v) + 1e-6; w = Section('round', r0, 7000 + k).R; rho = rr / w(a)
+    q = rho + .010 * nz(.03, 1, 2) + .0035 * nz(.006, 2); c = np.cumsum(np.clip(rng.normal(1, .38, 200), .35, 2.2)); c = c / np.interp(r0 / (.0031 if kind == 'oak' else .0036), np.arange(200), c); i = np.clip(np.searchsorted(c, q.ravel(), 'right').reshape(n, n), 1, 199)
+    f = np.clip((q - c[i - 1]) / (c[i] - c[i - 1]), 0, 1); tone = rng.normal(0, 1, 200)[i]; late = smooth(.35, .95, f) * (1 - smooth(.95, 1, f)); early = (1 - smooth(.0, .28, f)) * (1 if kind != 'birch' else .4)
+    P = dict(oak=((.42, .285, .165), (.60, .445, .275), (.235, .135, .068)), birch=((.60, .445, .275), (.68, .54, .36), (.40, .255, .14)), ash=((.52, .39, .245), (.66, .52, .345), (.34, .22, .12)))[kind]
+    heart = smooth(.74, .62, rho + .03 * nz(.05, 3, 2)); C = mix(P[1], P[0], heart); C = mix(C, P[2], .50 * late * (.75 + .2 * tone)); C = C * (1 - .16 * early * (.6 + .4 * nz(.0012, 4)))[..., None]
+    pol = noise(720, 256, 2.4, 60, 9000 + k); ray = sample(pol, (a / TAU) * 720, q * 255); C = C * (1 + (.09 if kind == 'oak' else .04) * smooth(.3, 1.6, ray) - .03 * smooth(-.3, -1.6, ray))[..., None]
+    cr = np.zeros((n, n)); m = rng.integers(3, 6) if r0 > .06 else (1, 3, 2)[k // 3]
+    for j in range(m + 13):                                       # a few wide checks, many as thin as hair
+        big = j < m; t = rng.uniform(-math.pi, math.pi); w0 = rng.uniform(.0009, .0021) * (r0 / .1) ** .5 if big else rng.uniform(.00022, .0005); r1 = rng.uniform(.55, 1.02) if big else rng.uniform(.3, .95); r2 = 0. if big else rng.uniform(.05, .7)
+        g = np.angle(np.exp(1j * (a - t - .05 * nz(.03, 10 + j) - .015 * nz(.006, 30 + j)))) * rr; ww = w0 * (smooth(r2 - .02, r2 + .15, rho) if not big else 1.) * smooth(r1, r1 - .55, rho) ** .7 + 1e-6
+        cr = np.maximum(cr, np.where(np.cos(a - t) > 0, 1 - smooth(.55, 1.5, abs(g) / ww), 0) * smooth(0, .4, ww / (px * .45)))
+    t = rng.uniform(0, math.pi); saw = nz(.0014, 40) * 0 + noise(n, n, 1.6, 160, 9000 + 50 * k + 41, 2); saw = ndi.rotate(np.tile(saw, (2, 2)), math.degrees(t), reshape=False, order=1)[n // 2:n // 2 + n, n // 2:n // 2 + n]
+    fuzz = nz(.0009, 42); dirt = smooth(.1, 2., nz(.04, 43, 4)); C = C * (1 + .035 * saw + .05 * fuzz)[..., None]; C = mix(C, C * np.array([.62, .60, .60]) + .012, .75 * dirt)
+    C = C * (1 - .28 * smooth(.012 * .1 / r0, 0, rho))[..., None]; H = -.00022 * late * 0 + .00016 * early * -1 + .00010 * saw + .00006 * fuzz - .0022 * cr
+    grey = smooth(-.6, 1.6, nz(.06, 46, 3) + .5 * rng.normal()); C = mix(C, C.mean(-1, keepdims=True) * np.array([.80, .70, .58]), .75 * grey) * (.86 + .10 * rng.normal(0, .8)); C = mix(C, (.030, .020, .013), cr * .93)          # seasoned: grey where rain and sun got at it
+    b0 = dict(oak=.915, birch=.955, ash=.935)[kind] + .012 * nz(.02, 44, 3); bk = smooth(b0 - .006, b0 + .006, rho); inner = smooth(b0 + .035, b0 + .012, rho); rag = nz(.004, 45, 3)
+    Cb = mix((.075, .050, .034), (.185, .105, .058), inner) * (1 + .25 * rag)[..., None]
+    if kind == 'birch': Cb = mix(mix((.20, .105, .055), (.33, .19, .10), inner) * (1 + .2 * rag)[..., None], (.52, .485, .425), smooth(.985, .996, rho))
+    C = mix(C, Cb, bk); C = C * (1 - .55 * np.exp(-((rho - b0) / .006) ** 2))[..., None]; H = H + bk * (.0005 * rag - .0003)
+    return C, normal_map(H, px, (False, False)), np.clip(.80 + .08 * bk + .05 * fuzz * .3, 0, 1), H
+
+
+def skin_picture(k):
+    """What runs along a log: 0 oak bark, 1 birch bark, 2 oak split open, 3 birch split open. u along the grain."""
+    w, h = 1024, 512; pu, pv = SPAN_U / w, SPAN_V / h; nz = lambda sv, su, i, o=1: noise(h, w, sv / pv, su / pu, 9500 + 40 * k + i, o); rng = np.random.default_rng(9500 + k)
+    if k == 0:
+        L = picture(tex('bark_brown_02', 'diff', '2k')); D = picture(tex('bark_brown_02', 'disp', '2k'), colour=False); L, D = [np.swapaxes(a, 0, 1) for a in (L, D)]          # its trunk stands: lay it down
+        sl = slice(60, 60 + 760), slice(820, 820 + 1180); L, D = L[sl], D[sl]; z = (h / L.shape[0], w / L.shape[1]); D = ndi.zoom(D, z, order=1, mode='nearest', grid_mode=True)[:h, :w]; L = np.stack([ndi.zoom(L[..., i], z, order=1, mode='nearest', grid_mode=True)[:h, :w] for i in range(3)], -1)
+        g = L.mean(-1); g = g / ndi.gaussian_filter(g, 60); g = (g - g.mean()) / g.std(); D = D - ndi.gaussian_filter(D, 70); D = D / D.std()
+        C = mix((.030, .021, .015), (.225, .170, .125), smooth(-1.7, 2.3, .8 * g + .5 * D)); C = mix(C, C * L / (L.mean(-1, keepdims=True) + 1e-4), .25); C = C * (1 + .12 * nz(.05, .08, 1, 3))[..., None]
+        return C, .0016 * D + .0004 * g, np.full((h, w), .90)
+    if k == 1:
+        base = mix((.44, .405, .35), (.63, .60, .54), smooth(-1.2, 1.2, nz(.05, .03, 1, 4))); tan = smooth(1.0, 2.2, nz(.09, .035, 2, 4)); C = mix(base, (.44, .29, .18), .7 * tan)
+        fine = nz(.03, .0011, 3, 2); C = C * (1 + .045 * fine)[..., None]; le = smooth(1.35, 1.75, nz(.013, .0016, 4) + .25 * nz(.06, .05, 5, 2)); le2 = smooth(1.7, 2., nz(.005, .0011, 6)); sc = smooth(1.45, 1.9, nz(.030, .016, 7, 4) + .3 * nz(.004, .003, 8, 2))
+        C = mix(C, (.085, .062, .048), np.clip(.85 * le + .6 * le2, 0, 1)); C = mix(C, (.030, .025, .022), .93 * sc); peel = smooth(1.62, 1.68, nz(.05, .02, 9, 3)); C = mix(C, (.40, .26, .165), .7 * peel * (1 - sc))
+        rim = np.clip(ndi.gaussian_filter(peel, 3) * (1 - peel) * 2.2, 0, 1); C = C * (1 - .45 * rim)[..., None]
+        return C, .0010 * nz(.05, .05, 10, 3) - .0004 * le + .0009 * sc * (1 + .5 * nz(.003, .003, 11, 2)) - .0004 * peel + .00006 * fine, np.clip(.66 + .2 * sc + .12 * peel, 0, 1)
+    v = np.swapaxes(picture(tex('oak_veneer_01', 'diff', '2k')), 0, 1)[200:200 + h * 2, 300:300 + w][::2]; g = v.mean(-1); g = (g - g.mean()) / g.std()
+    rope = nz(.0052, .22, 1, 2); fib = nz(.0013, .09, 2, 2); hair = nz(.0007, .02, 3); step = nz(.011, .5, 4); tear = smooth(1.75, 2.5, nz(.0022, .055, 5, 2)); H = .00085 * rope + .00030 * fib + .00006 * hair + .0009 * np.round(step * 1.5) / 1.5 - .0016 * tear
+    lo, hi = ((.36, .215, .110), (.62, .440, .260)) if k == 2 else ((.50, .335, .190), (.74, .575, .385))
+    C = mix(lo, hi, smooth(-2., 2., .6 * g + .5 * fib + .5 * nz(.02, .3, 6, 3))); C = C * (1 + .06 * hair - .10 * smooth(.2, -1.6, rope))[..., None]; C = mix(C, (.16, .092, .048), .72 * tear)
+    if k == 2: C = mix(C, C * np.array([.72, .66, .60]), smooth(.0, 1.4, nz(.05, .4, 7, 2)))
+    else: C = mix(C, C * np.array([.80, .66, .52]), .8 * smooth(.7, 1.6, nz(.025, .3, 7, 2)))
+    return C, H, np.clip(.80 + .05 * fib, 0, 1)
+
+
+def firewood_pictures():
+    names = ['firewood_c.png', 'firewood_n.png', 'firewood_r.png', 'firewood_h.npz']
+    def draw():
+        C, N, R = np.zeros((A, A, 3)), np.zeros((A, A, 3)), np.zeros((A, A)); keep = {}
+        for k in range(8): sl = slice(1024 + k // 4 * 512, 1536 + k // 4 * 512), slice(k % 4 * 512, k % 4 * 512 + 512); C[sl], N[sl], R[sl], _ = end_picture(k)
+        for k in range(4):
+            c, h, r = skin_picture(k); low = ndi.gaussian_filter(h, 11, mode='wrap'); keep[f'h{k}'] = low.astype(np.float32); sl = slice(k // 2 * 512, k // 2 * 512 + 512), slice(k % 2 * 1024, k % 2 * 1024 + 1024)
+            C[sl], N[sl], R[sl] = c, normal_map(h - low, (SPAN_V / 512, SPAN_U / 1024), (True, True)), r
+        save(names[0], C, True); save(names[1], N); save(names[2], R); np.savez_compressed(os.path.join(GEN, names[3]), **keep)
+    return made(names, draw)
+
+
+def firewood():
+    c, n, r, _ = firewood_pictures(); return pbr('firewood', color=c, normal=n, rough=r)
+
+
+def cordwood(rng, trunk=None, kind=None, L=.33):
+    """Picks a piece of split firewood. Returns its Log; .trunk says which cut end it shows, .phi how that is turned."""
+    k = int(rng.integers(8)) if trunk is None else trunk; r0 = TRUNKS[k][1] * rng.uniform(.84, 1.12)
+    if kind is None: kind = 'round' if r0 < .06 else rng.choice(['quarter', 'sixth', 'slab', 'half', 'quarter'])
+    lg = Log('round', r0, L, int(rng.integers(1 << 30)), bend=.004, twist=.05, taper=.02); lg.trunk, lg.phi, lg.flip = k, float(rng.random() * TAU), int(rng.choice([-1, 1])); lg.sec = Section(kind, r0, int(rng.integers(1 << 30)), (7000 + k, lg.phi, lg.flip)); return lg
+
+
+def cordwood_mesh(lg, rng, ns=26, xs=None, ends=(True, True), rough=1.):
+    """V, F, UV of a piece of firewood along x with the material 'firewood'."""
+    Hs = np.load(firewood_pictures()[3]); sec = lg.sec; j = sec.pick(ns); m = len(j); L = lg.L; birch = TRUNKS[lg.trunk][0] == 'birch'; e = .0028
+    x = np.r_[-L / 2, -L / 2 + e, np.linspace(-L / 2, L / 2, 7)[1:-1], L / 2 - e, L / 2] if xs is None else np.asarray(xs, float); u0 = rng.uniform(.01, SPAN_U - L - .01)
+    seg = [(j[b], (j[(b + 1) % m] - j[b]) % sec.N) for b in range(m)]; tag = [sec.tag[(a + d // 2) % sec.N] for a, d in seg]; start = next((b for b in range(m) if tag[b] != tag[b - 1]), 0); v = {}; run = 0; off = {t: rng.random() * SPAN_V for t in set(tag)}
+    for t in set(tag): v[t] = 0.
+    vs = [None] * m; al = sec.P / sec.N; tot = {t: sum(d for (a, d), q in zip(seg, tag) if q == t) * al for t in set(tag)}
+    for b in range(m): b = (start + b) % m; t = tag[b]; k = min(1, SPAN_V * .97 / tot[t]); vs[b] = (v[t] * k, (v[t] + seg[b][1] * al) * k); v[t] += seg[b][1] * al
+    def strip(t): return (1 if birch else 0) if t == 0 else (3 if birch else 2)
+    # relief on the vertices, from the same picture
+    X, Nn = [np.array(q) for q in lg.at(j, x)]; big = noise(64, 64, 20, 26, int(rng.integers(1 << 30)), 2); d = np.zeros(X.shape[:2])
+    for b in range(m): t = tag[b]; d[b] = sample(Hs[f'h{strip(t)}'], np.full(len(x), (off[t] + vs[b][0]) / SPAN_V * 512), (u0 + x + L / 2) / SPAN_U * 1024)
+    wood = np.array(tag)[:, None] > 0; row, clm = (np.arange(m) * 64 // m)[:, None], ((x / L + .5) * 40).astype(int); riv = noise(64, 64, 9, 60, int(rng.integers(1 << 30)), 2)
+    d = d * np.where(wood, 1.7, 1) + np.where(wood, .0036, .0016) * big[row, clm] + np.where(wood, .0026, 0) * riv[row, clm]; X = X + Nn * (d * rough)[..., None]          # riven faces are never flat
+    for a in ([0] if ends[0] else []) + ([len(x) - 1] if ends[1] else []): mid = X[:, a].mean(0); X[:, a] = mid + (X[:, a] - mid) * (1 - .0026 / sec.r0)
+    V = X.transpose(1, 0, 2).reshape(-1, 3); F = grid_faces(len(x), m, True); U = []
+    for a in range(len(x) - 1):
+        for b in range(m):
+            t = tag[b]; k = strip(t); o = np.floor((off[t] + vs[b][0]) / SPAN_V); v0, v1 = [(off[t] + q) / SPAN_V - o for q in vs[b]]
+            if v1 > 1: v0, v1 = v0 - (v1 - .999), .999
+            q = lambda i, vv: ((k % 2 + (u0 + x[i] + L / 2) / SPAN_U) / 2, (k // 2 + np.clip(vv, .002, .998)) / 4); U += [q(a, v0), q(a, v1), q(a + 1, v1), q(a + 1, v0)]
+    k = lg.trunk; E = sec.r0 * 1.10; c, s = math.cos(lg.phi), math.sin(lg.phi); Vc = []
+    for a, sg in ((0, -1), (len(x) - 1, 1)):
+        if not ends[0 if sg < 0 else 1]: continue
+        ringp = V[a * m:a * m + m]; pith = lg.at(np.array([0]), x[a:a + 1])[0][0, 0] * 0; base = len(V) + len(Vc); mid = ringp.mean(0); Vc.append(mid)
+        t = x[a] / L; ta = lg.tw * t; b0 = np.array([lg.b[0] * (1 - 4 * t * t), lg.b[1] * (1 - 4 * t * t)])
+        def uv(q):
+            y, z = q[1] - b0[0], q[2] - b0[1]; y, z = y * math.cos(ta) + z * math.sin(ta), -y * math.sin(ta) + z * math.cos(ta); y, z = y - sec.pith[0], (z - sec.pith[1]) * lg.flip; y, z = y * c - z * s, y * s + z * c
+            return ((k % 4 + .5 + y / E / 2) / 4, .5 + (k // 4 + .5 + z / E / 2) / 4)
+        for b in range(m):
+            b2 = (b + 1) % m; f = (a * m + b, a * m + b2, base); f = f if sg > 0 else f[::-1]; F.append(f); U += [uv(V[i]) if i < len(V) else uv(mid) for i in f]
+    return np.vstack([V, *Vc]) if Vc else V, F, np.array(U)
+
+
+def split_log(seed=0, trunk=None, kind=None, length=.33):
+    """One piece of split firewood along X, lying on z = 0."""
+    rng = np.random.default_rng(seed); lg = cordwood(rng, trunk, kind, length); V, F, U = cordwood_mesh(lg, rng, 28); V[:, 2] -= V[:, 2].min()
+    return [mesh('split_log', V, F, U, firewood(), sharp=38)]
+
+
+# ---------------------------------------------------------------- things that fall, hang and settle: solved once, in a process of their own
+SOLVE = {}
+def solved(name, **kw):
+    """The result of SOLVE[name](**kw) as arrays, from the cache or worked out now."""
+    key = name + ''.join(f'_{k}{v}' for k, v in sorted(kw.items())); p = os.path.join(GEN, f'{key}.npz'.replace(' ', ''))
+    if not os.path.exists(p):
+        os.makedirs(GEN, exist_ok=True); r = subprocess.run([sys.executable, os.path.abspath(__file__), '--solve', name, json.dumps(kw), p], capture_output=True, text=True, env={**os.environ, 'HEARTH_CACHE': CACHE})
+        if not os.path.exists(p): raise RuntimeError(f'{key}: {r.stdout[-2000:]}{r.stderr[-3000:]}')
+    return np.load(p)
+
+
+def stack_logs(width, height, depth, seed):
+    """The pieces of a wood stack, big ones and rounds mixed, in the order they were laid."""
+    rng = np.random.default_rng(seed); out, area = [], 0
+    while area < width * height * 1.02:
+        lg = cordwood(rng, L=depth - .015 - rng.random() * .02); p = lg.sec.pts; area += abs(np.sum(p[:, 0] * np.roll(p[:, 1], -1) - p[:, 1] * np.roll(p[:, 0], -1))) / 2; out.append(lg)
+    return out
+
+
+def rigid(o, col, kind='ACTIVE', shape='CONVEX_HULL', mass=1., friction=.7, margin=.0008):
+    col.objects.link(o); b = o.rigid_body; b.type = kind; b.collision_shape = shape; b.friction = friction; b.restitution = 0; b.use_margin = True; b.collision_margin = margin; b.mass = mass; b.linear_damping, b.angular_damping = .15, .3
+
+
+def rigid_world(frames, steps=20):
+    sc = bpy.context.scene; bpy.ops.rigidbody.world_add(); w = sc.rigidbody_world; w.substeps_per_frame = steps; w.solver_iterations = 40; w.collection = bpy.data.collections.new('rigid'); w.point_cache.frame_end = sc.frame_end = frames
+    return w.collection
+
+
+def hull(name, V):
+    import bmesh
+    b = bmesh.new(); [b.verts.new(tuple(map(float, v))) for v in V]; bmesh.ops.convex_hull(b, input=b.verts); me = bpy.data.meshes.new(name); b.to_mesh(me); b.free(); o = bpy.data.objects.new(name, me); bpy.context.scene.collection.objects.link(o); return o
+
+
+def slab_box(name, lo, hi):
+    V = [(x, y, z) for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])]
+    return mesh(name, V, [(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3)])
+
+
+def solve_stack(width, height, depth, seed):
+    """Lays the pieces into the niche from above and lets them settle."""
+    reset(); LG = stack_logs(width, height, depth, seed); rng = np.random.default_rng(seed + 5); frames = 520; col = rigid_world(frames); w, d = width / 2 - .007, depth / 2; top = height * 12
+    for n, lo, hi in (('floor', (-1, -1, -.2), (1, 1, 0)), ('l', (-w - .2, -1, 0), (-w, 1, top)), ('r', (w, -1, 0), (w + .2, 1, top)), ('f', (-1, -d - .206, 0), (1, -d - .006, top)), ('b', (-1, d + .006, 0), (1, d + .206, top))): rigid(slab_box(n, lo, hi), col, 'PASSIVE', friction=.2)
+    O = []; z = .13; row = 0.
+    for k, lg in enumerate(LG):
+        X, _ = lg.at(np.arange(0, 720, 24), np.array([-lg.L / 2, 0, lg.L / 2])); o = hull(f'l{k}', X.reshape(-1, 3)); r = np.linalg.norm(lg.sec.pts, axis=1).max() * 1.08
+        if row + 2 * r > width - .02: row = 0.; z += .27
+        o.rotation_mode = 'QUATERNION'; o.rotation_quaternion = Quaternion((0, 0, 1), -math.pi / 2) @ Quaternion((1, 0, 0), rng.random() * TAU); o.location = (-w + .01 + row + r, 0, z); row += 2 * r + .004; rigid(o, col, mass=lg.sec.r0 * 20); O.append(o)
+    sc = bpy.context.scene
+    for f in range(1, frames + 1): sc.frame_set(f)
+    dg = bpy.context.evaluated_depsgraph_get(); M = [o.evaluated_get(dg).matrix_world for o in O]
+    return dict(at=np.array([m.translation for m in M]), turn=np.array([m.to_quaternion() for m in M]))
+SOLVE['stack'] = solve_stack
+
+
+def log_stack(width=.55, height=.95, depth=.35, seed=1):
+    """Split firewood filling a niche, its cut ends toward -Y. Origin: middle of the niche's floor. Only what the front shows is modelled."""
+    S = solved('stack', width=width, height=height, depth=depth, seed=seed); B = Parts(); rng = np.random.default_rng(seed + 9); n = 0
+    for lg, t, q in zip(stack_logs(width, height, depth, seed), S['at'], S['turn']):
+        R = np.array(Quaternion(q).to_matrix()); X, _ = lg.at(np.arange(0, 720, 10), np.array([-lg.L / 2, lg.L / 2])); top = (X.reshape(-1, 3) @ R.T + t)[:, 2].max(); crng = np.random.default_rng(seed * 1000 + n); n += 1
+        if top > height - .004: continue
+        L = lg.L; s = rng.normal(0, .007); V, F, U = cordwood_mesh(lg, crng, 34, [L / 2 - .26, L / 2 - .13, L / 2 - .06, L / 2 - .024, L / 2 - .0028, L / 2], (False, True), .85); V = V @ R.T + t; V[:, 1] += s + .006
+        B.add(V, F, U)
+    return [B.object('log_stack', firewood(), sharp=38)]
+
+
+# ---------------------------------------------------------------- the companion set
+def bristles():
+    def draw():
+        w, h = 512, 256; rng = np.random.default_rng(31); tone, al = np.zeros((h, w)), np.zeros((h, w)); x = np.arange(w); y = np.arange(h)[:, None] / h      # v = 0 at the tips
+        for k in range(900):
+            c, lean, e, r, t = rng.random() * w, rng.normal(0, 9), rng.random() ** 2.2 * .34, rng.uniform(.9, 1.7), rng.uniform(.35, 1.) * (.35 + .65 * k / 900)
+            d = abs((x - c - lean * (1 - y) ** 2 + w / 2) % w - w / 2); m = np.clip(r - d + .5, 0, 1) * (y > e); tone = tone * (1 - m) + m * t * (1 - .5 * (d / r) ** 2); al = np.maximum(al, m)
+        C = mix((.012, .009, .007), (.085, .058, .036), tone); save('bristle_c.png', np.concatenate([C, np.clip(al * 1.4, 0, 1)[..., None]], -1), True); save('bristle_n.png', normal_map(6e-4 * ndi.gaussian_filter(tone, (2, .6)), .0004, (False, True)))
+    c, n = made(['bristle_c.png', 'bristle_n.png'], draw); return pbr('bristles', color=c, normal=n, rough=.62, alpha=True, two_sided=True)
+
+
+def moved(V, M): return np.asarray(V) @ np.array(M.to_3x3()).T + np.array(M.translation)
+
+
+def fire_tools():
+    """Wrought-iron companion set: poker, shovel, brush and tongs hung by their collars in the forks of a stand. .70 high, origin under the column."""
+    I, Br, Bs = Parts(), Parts(), Parts(); up = (0, 1, 0)
+    I.add(*lathe([(0, .010), (.050, .010), (.092, .0085), (.101, .0095), (.1045, .013), (.1035, .0175), (.098, .0205), (.080, .0225), (.050, .0265), (.028, .032), (.0175, .040), (.0145, .050), (.0165, .056), (.0145, .062), (.0085, .066)], 28, rough=.004, seed=1))
+    for i in range(4): a = math.pi / 4 + i * math.pi / 2; I.add(*lathe([(0, 0), (.008, .0005), (.0115, .004), (.0115, .009), (.007, .013)], 10, (.082 * math.cos(a), .082 * math.sin(a), 0), seed=2 + i))
+    z = np.r_[.060, .10, .15, .195, np.linspace(.21, .455, 24), .47, .52, .60, .640]; tw = np.cumsum(np.r_[0, np.where((z[1:] > .20) & (z[1:] < .46), .50, 0)]); I.add(*sweep(np.stack([0 * z, 0 * z, z], -1), SHARP, .0064, tw, .03, 8, up=up, cap=False))
+    for zc in (.185, .475): I.add(*lathe([(.0060, zc - .010), (.0105, zc - .007), (.0125, zc), (.0105, zc + .007), (.0060, zc + .010)], 14, seed=int(zc * 100)))
+    I.add(*lathe([(.006, .548), (.016, .552), (.0195, .560), (.0195, .570), (.016, .578), (.006, .582)], 18, seed=12, rough=.01))
+    Br.add(*lathe([(.0060, .634), (.0115, .637), (.0125, .641), (.0085, .646), (.0075, .651), (.0120, .656), (.0185, .664), (.0215, .674), (.0205, .684), (.0155, .6925), (.0075, .6975), (.0040, .7005), (0, .702)], 20, seed=13))
+    R0 = .082; tools = []
+    for i, a in enumerate((math.radians(222), math.radians(318), math.radians(42), math.radians(138))):
+        M = Matrix.Rotation(a, 4, 'Z'); rng = np.random.default_rng(40 + i)
+        for sg in (-1, 1): I.add(*(lambda V, F, U: (moved(V, M), F, U))(*sweep(curve([(.012, sg * .001, .565), (.045, sg * .002, .566), (.062, sg * .0065, .566), (.073, sg * .0100, .565), (R0 + .002, sg * .0100, .565), (R0 + .012, sg * .0092, .567), (R0 + .018, sg * .0105, .574)], 12), ring(6), np.linspace(.0036, .0027, 12), rough=.05, seed=50 + 2 * i + sg)))
+        tools.append(Matrix.Translation(M @ Vector((R0, 0, .5695))) @ Matrix.Rotation(rng.normal(0, .022), 4, 'X') @ Matrix.Rotation(rng.normal(0, .016), 4, 'Y') @ Matrix.Rotation(rng.uniform(-.3, .3), 4, 'Z'))
+    for i, M in enumerate(tools):                                     # each hangs from its own origin: the underside of the collar
+        put = lambda T, r: T.add(moved(r[0], M), r[1], r[2])
+        put(Br, lathe([(.0050, 0), (.0112, .001), (.0125, .004), (.0105, .008), (.0058, .010)], 14, seed=60 + i)); g = np.linspace(.009, .092, 14); put(I, sweep(np.stack([0 * g, 0 * g, g], -1), SHARP, .0050 + .0014 * np.sin(np.linspace(0, math.pi, 14)), np.arange(14) * .46, .03, 70 + i, up=up, cap=False))
+        put(Br, lathe([(.0050, .090), (.0100, .092), (.0108, .095), (.0068, .099), (.0095, .104), (.0135, .111), (.0148, .119), (.0130, .127), (.0080, .1325), (0, .1345)], 16, seed=80 + i))
+        end = (-.500, -.335, -.375, -.150)[i]; s = np.linspace(.002, end, 11); r = np.full(11, .0046)
+        if i == 0: r = .0046 * np.r_[np.ones(8), .9, .6, .22]
+        put(I, sweep(np.stack([0 * s, 0 * s, s], -1), ring(8), r, 0, .02, 90 + i, up=up))
+        if i == 0:                                                    # poker: a hook forged out of its side
+            put(I, sweep(curve([(0, 0, end + .062), (.012, 0, end + .048), (.026, 0, end + .046), (.033, 0, end + .058), (.031, 0, end + .072)], 12), ring(8), np.linspace(.0046, .0014, 12), 0, .03, 95, up=up))
+        if i == 1:                                                    # shovel: a pan beaten up at the back and the sides
+            nu, nv = 13, 12; u, v = np.meshgrid(np.linspace(-1, 1, nu), np.linspace(0, 1, nv)); wd = .040 + .0145 * smooth(0, .35, v) + .003 * v; x = u * wd; zc = end - .004 - v * .150 + .006 * (abs(u) ** 3) * v
+            y = -.030 * abs(u) ** 5 * (1 - .55 * v) - .026 * smooth(.16, 0, v) + .010 * v; y += .0007 * np.random.default_rng(3).standard_normal(y.shape); X = np.stack([x, y, zc], -1); n = np.stack([np.zeros_like(x), np.ones_like(x), 0 * x], -1)
+            for q, fl in ((0, False), (.0022, True)):
+                F = grid_faces(nv, nu); F = [f if not fl else f[::-1] for f in F]; P = (X + n * q).reshape(-1, 3); put(I, (P, F, [(P[k, 0] / .12, P[k, 2] / .12) for f in F for k in f]))
+            e = [*range(nu), *[k * nu + nu - 1 for k in range(1, nv)], *[(nv - 1) * nu + k for k in range(nu - 2, -1, -1)], *[k * nu for k in range(nv - 2, 0, -1)]]; P0 = X.reshape(-1, 3)[e]; P1 = P0 + (0, .0022, 0); m = len(e)
+            put(I, (np.vstack([P0, P1]), [(k, k + m, (k + 1) % m + m, (k + 1) % m) for k in range(m)], [(q[0] / .12, q[2] / .12 + o) for k in range(m) for q, o in ((P0[k], 0), (P1[k], .02), (P1[(k + 1) % m], .02), (P0[(k + 1) % m], 0))]))
+            put(I, sweep(curve([(0, .003, end + .030), (0, .004, end + .010), (0, -.010, end - .004), (0, -.004, end - .035), (0, .002, end - .055)], 10), ring(8) * (1.5, .55), np.linspace(.0048, .0035, 10), 0, .03, 96, up=up))
+        if i == 2:                                                    # brush
+            put(I, lathe([(.0045, end + .014), (.0105, end + .010), (.0195, end), (.0225, end - .008), (.0230, end - .020), (.0215, end - .024), (0, end - .024)][::-1], 18, seed=97))
+            for k, (r0, r1, n, L) in enumerate(((.017, .022, 9, .082), (.0205, .031, 12, .090), (.0215, .036, 12, .084))):
+                V, F, U = [], [], []
+                for c in range(n):
+                    a, w = c * TAU / n + k * .3, TAU / n * .78; b = len(V); o = rng.random()
+                    for t in (0, .45, 1.): rr = r0 + (r1 - r0) * t ** 1.6; V += [(rr * math.cos(a + sg * w) * (1 if sg else 1.03), rr * math.sin(a + sg * w) * (1 if sg else 1.03), end - .018 - L * t) for sg in (-1, 0, 1)]
+                    for t in range(2):
+                        for q in range(2): f = (b + t * 3 + q, b + t * 3 + 3 + q, b + t * 3 + 4 + q, b + t * 3 + 1 + q); F.append(f); U += [(o + q * .11, 1 - t * .5), (o + q * .11, .5 - t * .5), (o + q * .11 + .11, .5 - t * .5), (o + q * .11 + .11, 1 - t * .5)]
+                put(Bs, (V, F, U))
+            put(Bs, lathe([(0, end - .083), (.024, end - .080), (.0190, end - .040), (.0150, end - .020)], 12, seed=98, tile=.09))
+        if i == 3:                                                    # tongs: two springy legs from one rivet
+            for sg in (-1, 1):
+                P = curve([(sg * .0040, 0, end + .012), (sg * .0052, 0, end - .006), (sg * .016, 0, end - .060), (sg * .0245, 0, end - .150), (sg * .0230, 0, end - .240), (sg * .0135, 0, end - .305), (sg * .0050, 0, end - .335), (sg * .0062, 0, end - .350)], 20); t = np.linspace(0, 1, 20)
+                put(I, sweep(P, SQUARE, np.stack([.0034 - .0012 * smooth(.9, 1, t), .0040 + .0050 * smooth(.88, .97, t)], -1), 0, .03, 99 + sg, up=up))
+            put(Br, lathe([(0, -.0095), (.0052, -.0085), (.0060, -.006), (.0060, .006), (.0052, .0085), (0, .0095)], 12, (0, 0, end + .001), (0, 1, 0), seed=102))
+    return [I.object('fire_tools', iron(), 48), Br.object('fire_tools_brass', brass(), 50), Bs.object('fire_tools_bristle', bristles())]
+
+
+# ---------------------------------------------------------------- the log basket
+STAKES, ROWS, WALL = 56, 33, .30                                # uprights round the basket, rods one above the other, height of the wall along its slope
+def willow():
+    """Woven willow, 8 uprights wide and the whole wall high (v 0 to .875); above that plain rod for rim, foot and handles, .22 m of it."""
+    def draw():
+        w, h, hr = 1024, 1792, 256; pu, pv = .222 / w, WALL / h; rng = np.random.default_rng(61); y, x = np.mgrid[0:h, 0:w] * 1.; s = (x + .5) / w * 8; m = y * pv; pitch = WALL / ROWS
+        st = s + .05 * noise(h, w, 500, 300, 62, 2); ds = (st - np.floor(st) - .5) * .0278; up = np.floor(st).astype(int) % 8; sr = rng.uniform(.0040, .0050, 8)[up]; grainv = noise(h, w, 160, 2.5, 63, 2)
+        H = np.where(abs(ds) < sr, np.sqrt(np.clip(sr ** 2 - ds ** 2, 0, 1)) - .001, -.007); tone = rng.uniform(.25, .7, 8)[up] + .10 * grainv; T = tone.copy(); along = noise(h, w, 2.2, 150, 64, 3); fr = np.zeros((h, w)) + .4
+        for r in range(-1, ROWS + 1):                                # each rod passes before one upright and behind the next
+            q = rng.random(4) * TAU; c = (r + .5) * pitch + .0011 * np.sin(TAU * s[0] / 8 + q[0]) + .0007 * np.sin(TAU * s[0] / 4 + q[1]) + .0005 * np.sin(TAU * s[0] / 2 * 1 + q[2]); rad = pitch * .5 * rng.uniform(1.0, 1.16) * (1 + .05 * np.sin(TAU * s[0] / 8 + q[3]))
+            wave = np.cos(math.pi * (st[0] - .5 + r)); out = .0052 * np.sign(wave) * abs(wave) ** .75; dt = m - c[None]; on = abs(dt) < rad; hh = np.where(on, np.sqrt(np.clip(rad ** 2 - dt ** 2, 0, 1)) * .95 + out - .002, -1); top = hh > H
+            t0 = rng.uniform(.05, .85) if rng.random() < .85 else rng.uniform(.8, 1.); H = np.where(top, hh, H); T = np.where(top, t0 + .16 * along, T)
+        cav = np.clip((ndi.gaussian_filter(H, (18, 16), mode=('nearest', 'wrap')) - H) / .0045, 0, 1); C = mix((.060, .034, .018), (.330, .205, .105), np.clip(T, 0, 1)); C = C * (1 - .80 * cav ** .8)[..., None]; C = mix(C, C * np.array([.7, .62, .56]), smooth(.3, 1.8, noise(h, w, 260, 260, 65, 4))); C[H < -.0055] = (.006, .004, .003)
+        v = np.arange(hr)[:, None] / hr; al = noise(hr, w, 5, 200, 66, 3); kn = smooth(1.9, 2.6, noise(hr, w, 30, 26, 67)); Cr = mix((.075, .043, .022), (.300, .185, .095), np.clip(.5 + .28 * al, 0, 1)) * (1 - .5 * kn)[..., None]; Cr = np.broadcast_to(Cr, (hr, w, 3)); Hr = .00012 * al - .0004 * kn
+        low = 0; N = np.concatenate([normal_map(ndi.gaussian_filter(H - low, 1.1, mode=('nearest', 'wrap')) * .8 + .00010 * along, (pv, pu), (False, True)), normal_map(Hr, .0003, (False, True))])
+        save('willow_c.png', np.concatenate([C, Cr]), True); save('willow_n.png', N); save('willow_r.png', np.clip(np.concatenate([.52 + .35 * cav + .05 * along, .55 + .04 * al]), .3, 1))
+    c, n, r = made(['willow_c.png', 'willow_n.png', 'willow_r.png'], draw); return pbr('willow', color=c, normal=n, rough=r)
+
+
+def oval(a, k): return np.stack([np.sign(np.cos(a)) * abs(np.cos(a)) ** .86, np.sign(np.sin(a)) * abs(np.sin(a)) ** .86], -1) * k         # fuller than an ellipse
+def basket_wall(t):
+    """Half axes and height of the wall at t (0 foot, 1 rim)."""
+    b = .022 * math.sin(math.pi * min(t, 1) ** .9); return (.232 + .048 * t + b, .160 + .048 * t + b), .012 + .285 * t
+
+
+def basket_logs(seed):
+    rng = np.random.default_rng(seed); L = [cordwood(rng, k, kd, rng.uniform(.34, .39)) for k, kd in ((0, 'quarter'), (3, 'quarter'), (2, 'round'), (6, 'sixth'), (4, 'round'), (5, 'sixth'), (3, 'slab'), (7, 'round'))]
+    for i in range(13): lg = cordwood(rng, int(rng.choice([0, 1, 3, 5])), 'sixth', rng.uniform(.24, .34)); sd = int(rng.integers(1 << 30)); ph = lg.phi; lg.sec = Section(('sixth', 'quarter', 'slab')[i % 3], rng.uniform(.018, .027), sd, (7000 + lg.trunk, ph, lg.flip)); lg.b *= .3; L.append(lg)
+    return L
+
+
+def solve_basket(seed):
+    """Fills the basket: logs lengthways, kindling thrown on top."""
+    reset(); rng = np.random.default_rng(seed + 3); frames = 420; col = rigid_world(frames); rigid(slab_box('floor', (-1, -1, -.2), (1, 1, .105)), col, 'PASSIVE'); n = 20
+    for i in range(n):                                              # the wall, a ring of slabs, and above it a funnel that keeps them from rolling off
+        a0, a1 = [(i + d) * TAU / n for d in (-.06, 1.06)]; V = []
+        for t, g in ((0, 1), (1, 1), (0, 1.35), (1, 1.35)):
+            (a, b), z = basket_wall(t); V += [(*(oval(np.array([q]), 1)[0] * (a - .012, b - .012) * g), z) for q in (a0, a1)]
+        rigid(hull('w', V), col, 'PASSIVE')
+    O = []
+    for k, lg in enumerate(basket_logs(seed)):
+        X, _ = lg.at(np.arange(0, 720, 24), np.array([-lg.L / 2, 0, lg.L / 2])); o = hull(f'l{k}', X.reshape(-1, 3)); o.rotation_mode = 'QUATERNION'; kd = k > 7
+        o.rotation_quaternion = Quaternion((0, 0, 1), rng.normal(0, .10 if not kd else .22)) @ Quaternion((0, 1, 0), rng.normal(0, .05)) @ Quaternion((1, 0, 0), rng.random() * TAU); o.location = (rng.normal(0, .02), (-.075, .075, .0)[k % 3] * (1 if not kd else .8), .20 + .13 * (k // 2 if not kd else 4 + (k - 8) * .45)); rigid(o, col, mass=.2 if kd else 1.5, friction=.9); O.append(o)
+    sc = bpy.context.scene
+    for f in range(1, frames + 1): sc.frame_set(f)
+    dg = bpy.context.evaluated_depsgraph_get(); M = [o.evaluated_get(dg).matrix_world for o in O]; return dict(at=np.array([m.translation for m in M]), turn=np.array([m.to_quaternion() for m in M]))
+SOLVE['basket'] = solve_basket
+
+
+def log_basket(seed=1):
+    """A willow basket (.58 x .43, its rim .30 high) with split logs and kindling, long side along X, standing on z = 0."""
+    B, W = Parts(), Parts(); na = 84; a = np.arange(na + 1) * TAU / na
+    def shell(ts, inset, flip):
+        V, U = [], []
+        for t in ts:
+            (p, q), z = basket_wall(t); V.append(np.column_stack([oval(a, 1) * (p - inset, q - inset), np.full(na + 1, z)])); U.append(np.column_stack([a / TAU * STAKES / 8, np.full(na + 1, .004 + .866 * t)]))
+        V, U = np.vstack(V), np.vstack(U); F = grid_faces(len(ts), na + 1); F = [f[::-1] for f in F] if flip else F; B.add(V, F, U[[i for f in F for i in f]])
+    shell(np.linspace(0, 1, 9), 0, False); shell(np.linspace(.35, 1, 5), .011, True); (p, q), z = basket_wall(.35); e = oval(a[:-1], 1) * (p - .011, q - .011)
+    B.add(np.vstack([np.column_stack([e, np.full(na, z)]), [(0, 0, z)]]), [(i, (i + 1) % na, na) for i in range(na)], [(.3, .01)] * 3 * na)            # darkness between the logs
+    def rod(P, r, seed, k=6, closed=False):
+        V, F, U = sweep(P, ring(k), r, 0, .04, seed, tile=1., cap=not closed); U = U - U.min(0); L = max(U[:, 0].max(), 1e-6); B.add(V, F, np.column_stack([U[:, 1] / .22 + .37 * seed, .885 + .105 * U[:, 0] / L]))
+    rng = np.random.default_rng(6); n = 108; t = np.linspace(0, TAU, n + 1)
+    for tw, z0, r, rr, cnt in ((22, 1.012, .0062, .0072, 3), (30, 0.0, .0050, .0050, 2)):       # plaited rim, twisted foot
+        (p, q), z = basket_wall(z0)
+        for k in range(cnt): b = tw * t + k * TAU / cnt; o = oval(t, 1); P = np.column_stack([o[:, 0] * (p - .005 + rr * np.cos(b)), o[:, 1] * (q - .005 + rr * np.cos(b)), z + (.004 if z0 else -.004) + rr * np.sin(b)]); rod(P, r, 10 + k + int(z0 * 5), 5 if z0 else 4, True)
+    for sg in (-1, 1):                                              # bow handles at the ends, two rods wound round each other
+        for k in range(2):
+            s = np.linspace(0, 1, 22); b = 16 * s + k * math.pi; (p, q), z = basket_wall(.93); y = -.075 * np.cos(math.pi * s); h = .082 * np.sin(math.pi * s) ** .62
+            x = sg * (p - .010 + .016 * np.sin(math.pi * s) - .012 * (y / .075) ** 2); P = np.column_stack([x + .0046 * np.cos(b), y, z - .035 + h + .0046 * np.sin(b)]); rod(P, .0050, 30 + k + sg, 5)
+    S = solved('basket', seed=seed)
+    for i, (lg, at, q) in enumerate(zip(basket_logs(seed), S['at'], S['turn'])):
+        if at[2] < .02 or np.hypot(*at[:2]) > .3: continue
+        V, F, U = cordwood_mesh(lg, np.random.default_rng(seed * 100 + i), 28 if i < 8 else 9, None if i < 8 else [-lg.L / 2, -lg.L / 6, lg.L / 6, lg.L / 2], (True, True), 1. if i < 8 else .28); W.add(V @ np.array(Quaternion(q).to_matrix()).T + at, F, U)
+    return [B.object('log_basket', willow(), 60), W.object('basket_logs', firewood(), 38)]
+
+
+# ---------------------------------------------------------------- woven wool
+def weave(name, warp, weft, pitch, band=0, seed=0, rel=.9, px=None, fuzz=1.):
+    """A 2/2 twill drawn yarn by yarn. warp, weft: linear colour of each yarn (tile = as many yarns; a multiple of 4); band: after how many warps the
+    twill turns back (herringbone), 0 never; pitch: metres from yarn to yarn. Returns [colour, normal, rough] pictures; one tile is len(warp) * pitch wide."""
+    names = [f'{name}_{k}.png' for k in 'cnr']
+    def draw():
+        nw, nf = len(warp), len(weft); n = px or 1024; m = n * nf // nw; X = nw * pitch; q = X / n; y, x = np.mgrid[0:m, 0:n] + .5; rng = np.random.default_rng(seed); nz = lambda sv, su, k, o=1: noise(m, n, sv, su, seed * 40 + k, o); P = n / nw
+        gx = x / P + .13 * nz(90, 30, 1, 2) + .05 * nz(14, 14, 2); gy = y / P + .13 * nz(30, 90, 3, 2) + .05 * nz(14, 14, 4); i, j = np.floor(gx).astype(int), np.floor(gy).astype(int); dx, dy = gx - i - .5, gy - j - .5
+        def up(i, j):                                                # is warp i above weft j ?
+            i, j = i % nw, j % nf; s = i if not band else np.where((i // band) % 2 == 0, i % band, band - 1 - i % band); return np.where((s + j) % 4 < 2, 1., -1.)
+        e = lambda a, b, t: a + (b - a) * smooth(.15, .85, t)
+        h1 = np.where(dy > 0, e(up(i, j), up(i, j + 1), dy), e(up(i, j - 1), up(i, j), dy + 1)); h2 = -np.where(dx > 0, e(up(i, j), up(i + 1, j), dx), e(up(i - 1, j), up(i, j), dx + 1)); R = .56
+        body = lambda d: np.sqrt(np.clip(1 - (d / R) ** 2, .02, 1)); ply = lambda along, d, k: np.sin(TAU * (along * 1.05 + d * 1.25) + k)
+        kw, kf = rng.random(nw) * TAU, rng.random(nf) * TAU; tw, tf = ply(gy, dx, kw[i % nw]), ply(gx, dy, kf[j % nf]); A1, A2 = .5 * body(dx) + .34 * h1 + .06 * tw, .5 * body(dy) + .34 * h2 + .06 * tf
+        top = smooth(-.05, .05, A1 - A2); Hh = np.maximum(A1, A2); hair = mix(nz(7, .9, 5), nz(.9, 7, 6), 1 - top); wc, fc = np.asarray(warp, float), np.asarray(weft, float); C = mix(fc[j % nf], wc[i % nw], top); tone = mix(rng.normal(0, .07, nf)[j % nf], rng.normal(0, .07, nw)[i % nw], top)
+        t = mix(tf, tw, top); C = C * (1 + tone + .10 * t + .13 * hair + .05 * nz(60, 60, 7, 3))[..., None]; cav = np.clip((ndi.gaussian_filter(Hh, P * .55, mode='wrap') - Hh) * 1.5, 0, 1); C = C * (1 - .62 * cav)[..., None]
+        fz = np.zeros((m, n)); L = 26                                   # loose fibres lying over the yarns
+        for _ in range(int(2600 * fuzz * (n / 1024) ** 2)):
+            a, b, w = rng.random() * n, rng.random() * m, rng.random() * TAU; k = rng.normal(0, .05); s = np.arange(int(rng.uniform(.5, 1.6) * L)); ang = w + k * s + .0025 * rng.normal() * s ** 2; u, v = (a + np.cumsum(np.cos(ang))) % n, (b + np.cumsum(np.sin(ang))) % m; np.maximum.at(fz, (v.astype(int), u.astype(int)), rng.uniform(.3, 1))
+        fz = np.clip(ndi.gaussian_filter(fz, .7, mode='wrap') * 1.6, 0, 1); C = mix(C, ndi.gaussian_filter(C, (9, 9, 0), mode='wrap') * 1.35 + .015, .42 * fz)
+        Z = (Hh * pitch * .52 * rel + .00005 * hair + .00012 * fz); save(names[0], C, True); save(names[1], normal_map(ndi.gaussian_filter(Z, .8, mode='wrap'), q)); save(names[2], np.clip(.90 - .05 * nz(30, 30, 8, 2) * .5, .8, 1))
+    return made(names, draw)
+
+
+OATS, TAUPE = (.56, .465, .345), (.135, .108, .085)
+def wool_herringbone():
+    """Oatmeal and dark taupe herringbone; a tile is .2048 m."""
+    c, n, r = weave('herringbone', [OATS] * 64, [TAUPE] * 64, .0032, 16, 1); return pbr('wool_herringbone', color=c, normal=n, rough=r, sheen=.35)
+def wool_tartan():
+    """Rust and forest check with a cream line; a tile is one sett, .2176 m."""
+    ru, fo, ch, cr = (.245, .058, .020), (.026, .052, .030), (.030, .022, .018), (.52, .42, .29); half = [ru] * 13 + [ch] * 2 + [fo] * 7 + [cr] * 1 + [fo] * 7 + [ch] * 2; s = half + half[::-1]
+    c, n, r = weave('tartan', s, s, .0034, 0, 2); return pbr('wool_tartan', color=c, normal=n, rough=r, sheen=.35)
+
+
+def wool_cord():
+    """Twisted fringe: v along the cord, one turn round is u 0..1; .06 m to a tile."""
+    def draw():
+        w, h = 128, 512; y, x = np.mgrid[0:h, 0:w] + .5; u, v = x / w, y / h; k = (3 * u + 7 * v) % 1; d = abs(k - .5) * 2; H = np.sqrt(np.clip(1 - d ** 2, .01, 1)); f = (3 * u + 7 * v - 22 * u + 0 * v); hair = noise(h, w, 9, 2.2, 71, 2) + .7 * np.sin(TAU * (9 * u - 30 * v)); C = mix((.20, .15, .10), (.60, .50, .375), H ** .8) * (1 + .09 * hair)[..., None]
+        save('cord_c.png', C, True); save('cord_n.png', normal_map(.0011 * H + .00007 * hair, (.06 / h, .026 / w)))
+    c, n = made(['cord_c.png', 'cord_n.png'], draw); return pbr('wool_cord', color=c, normal=n, rough=.92, sheen=.3)
+
+
+# ---------------------------------------------------------------- draping
+def body_mesh(code, keep, voxel=.011, faces=0):
+    """A plain copy of a piece of furniture for things to fall on, cut down to where keep(points) holds: rebuilt from voxels, or (faces) thinned out where that loses parts."""
+    import bmesh
+    o = join(place(abo_model(code)), 'body'); me = o.data; P = np.empty(len(me.vertices) * 3); me.vertices.foreach_get('co', P); k = keep(P.reshape(-1, 3)); b = bmesh.new(); b.from_mesh(me); b.verts.ensure_lookup_table()
+    bmesh.ops.delete(b, geom=[v for v, q in zip(b.verts, k) if not q], context='VERTS'); b.to_mesh(me); b.free()
+    if faces: m = o.modifiers.new('w', 'WELD'); m.merge_threshold = .0006; m = o.modifiers.new('r', 'DECIMATE'); m.ratio = min(1, faces / tris([o]))
+    else: m = o.modifiers.new('r', 'REMESH'); m.mode = 'VOXEL'; m.voxel_size = voxel
+    dg = bpy.context.evaluated_depsgraph_get(); new = bpy.data.meshes.new_from_object(o.evaluated_get(dg)); o.modifiers.clear(); o.data = new; return o
+
+
+def fall(V, F, bodies, frames, mass=.35, bend=1.5, stiff=22, gap=.005, quality=8, friction=30, selfgap=.007, pins=None, pressure=0, damp=1., shrink=0., tail=0):
+    """Lets a cloth fall on bodies and returns where its points come to rest."""
+    sc = bpy.context.scene
+    for b in bodies:
+        m = b.modifiers.new('c', 'COLLISION'); b.collision.thickness_outer = gap; b.collision.thickness_inner = .15; b.collision.cloth_friction = friction; b.collision.damping = .5; b.collision.use_culling = False
+    o = mesh('cloth', V, F); m = o.modifiers.new('cloth', 'CLOTH'); s, c = m.settings, m.collision_settings; s.quality = quality; s.mass = mass; s.air_damping = damp; s.tension_stiffness = s.compression_stiffness = stiff; s.shear_stiffness = stiff * .35; s.bending_model = 'ANGULAR'; s.bending_stiffness = bend; s.tension_damping = s.compression_damping = 8; s.shear_damping = 6; s.bending_damping = .8; s.shrink_min = shrink
+    if pressure: s.use_pressure = True; s.uniform_pressure_force = pressure
+    if pins is not None: g = o.vertex_groups.new(name='pin'); [g.add([int(i)], float(w), 'REPLACE') for i, w in pins]; s.vertex_group_mass = 'pin'
+    c.distance_min = gap; c.collision_quality = 4; c.use_self_collision = selfgap > 0; c.self_distance_min = max(selfgap, .001); c.self_friction = 8; m.point_cache.frame_end = sc.frame_end = frames
+    for f in range(1, frames + 1): sc.frame_set(f)
+    e = o.evaluated_get(bpy.context.evaluated_depsgraph_get()); P = np.empty(len(o.data.vertices) * 3); e.data.vertices.foreach_get('co', P); return P.reshape(-1, 3)
+
+
+def dangle(roots, dirs, length, n, bvh, r=.0045, steps=150, seed=0):
+    """Fringe: cords of n points hanging from roots, lying on what they meet (a BVH)."""
+    rng = np.random.default_rng(seed); k = len(roots); L = length * rng.uniform(.88, 1.1, k); seg = L / (n - 1); d0 = unit(dirs + rng.normal(0, .12, dirs.shape)); P = roots[:, None] + d0[:, None] * (np.arange(n)[None, :, None] * seg[:, None, None]); O = P.copy()
+    for it in range(steps):
+        v = (P - O) * .93; O = P.copy(); P = P + v; P[:, :, 2] -= .00042; P[:, 1] += (roots + d0 * seg[:, None] - P[:, 1]) * .25
+        for _ in range(4):
+            P[:, 0] = roots
+            for i in range(1, n): e = P[:, i] - P[:, i - 1]; l = np.linalg.norm(e, axis=1, keepdims=True) + 1e-9; c = e / l * (l - seg[:, None]); P[:, i] -= c * (1 if i == 1 else .5); P[:, i - 1] += c * (0 if i == 1 else .5)
+        for a in range(k):
+            for i in range(1, n):
+                h = bvh.find_nearest(P[a, i], .03)
+                if h[0] is not None:
+                    q, nn = np.array(h[0]), np.array(h[1]); s = (P[a, i] - q) @ nn
+                    if s < r: P[a, i] += nn * (r - s); O[a, i] = O[a, i] * .4 + P[a, i] * .6
+    P[:, 0] = roots; return P
+
+
+def pleated(W, X, folds, seed, soft=.35):
+    """Lays a strip W wide into about `folds` soft folds so that it covers only X. Returns m -> (across, up) for points m (0..W) of the strip."""
+    rng = np.random.default_rng(seed); s = np.linspace(0, 1, 4000); amp = 1 + soft * np.interp(s, np.linspace(0, 1, folds + 1), rng.normal(0, 1, folds + 1)); ph = np.cumsum(1 + .45 * np.interp(s, np.linspace(0, 1, folds + 2), rng.normal(0, 1, folds + 2))); ph = ph / ph[-1] * folds * TAU + rng.random() * TAU
+    lo, hi = 0., 1.55
+    for _ in range(40):
+        a = (lo + hi) / 2; t = a * amp * np.sin(ph); x = np.cumsum(np.cos(t)); lo, hi = (a, hi) if x[-1] / 4000 * W > X else (lo, a)
+    t = a * amp * np.sin(ph); x, y = np.cumsum(np.cos(t)) / 4000 * W, np.cumsum(np.sin(t)) / 4000 * W; y = y - np.linspace(y[0], y[-1], 4000); return lambda m: (np.interp(m / W, s, x) - x[-1] / 2, np.interp(m / W, s, y))
+
+
+def throw(at, yaw, L, W, X, folds, seed, code, keep, frames=105, shift=0., tilt=0., faces=0, **kw):
+    """A throw L long and W wide, loosely gathered to X, dropped from `at` onto a piece of furniture; its length runs along x turned by yaw."""
+    reset(); body = body_mesh(code, keep, faces=faces); fl = mesh('floor', [(-3, -3, 0), (3, -3, 0), (3, 3, 0), (-3, 3, 0)], [(0, 1, 2, 3)]); step = .0185; nl, nw = round(L / step), round(W / step); a, b = np.meshgrid(np.linspace(-L / 2, L / 2, nl + 1), np.linspace(0, W, nw + 1), indexing='ij'); f = pleated(W, X, folds, seed); y, z = f(b); z = z - z.min(); fan = 1 + .10 * a / L; y = y * fan          # its lowest fold starts at the height given
+    V = np.stack([a + shift, y + .03 * np.sin(2.2 * a + seed), z], -1).reshape(-1, 3); M = Matrix.Translation(at) @ Matrix.Rotation(math.radians(yaw), 4, 'Z') @ Matrix.Rotation(math.radians(tilt), 4, 'Y'); V = moved(V, M); P = fall(V, grid_faces(nl + 1, nw + 1), [body, fl], frames, **kw).reshape(nl + 1, nw + 1, 3)
+    dg = bpy.context.evaluated_depsgraph_get(); bm = body.data; T = [tuple(p.vertices) for p in bm.polygons]; Q = [tuple(v.co) for v in bm.vertices]; n0 = len(Q); Q += [tuple(q) for q in P.reshape(-1, 3)]
+    bvh = BVHTree.FromPolygons([Vector(q) for q in Q], T); cnt = round(W / .021); g = (np.arange(cnt) + .5) / cnt * nw; ends = []
+    for r0, r1, sd in ((0, 2, 1), (nl, nl - 2, 2)): root = np.stack([np.interp(g, np.arange(nw + 1), P[r0, :, c]) for c in range(3)], -1); inn = np.stack([np.interp(g, np.arange(nw + 1), P[r1, :, c]) for c in range(3)], -1); ends.append(dangle(root, unit(root - inn), .095, 6, bvh, seed=seed + sd))
+    near = np.array([bvh.find_nearest(q, .2)[3] or .2 for q in P.reshape(-1, 3)]).reshape(P.shape[:2]); return dict(P=P, fringe=np.stack(ends), near=near)
+
+
+SOFA, CHAIR = 'B0714QGC72', 'B071W5V75T'
+def solve_throw_sofa(seed=1): return throw((1.00, -.13, .785), 5, 1.62, 1.02, .60, 5, seed, SOFA, lambda P: (P[:, 0] > -.1) & (P[:, 2] > .12), shift=.02, faces=26000)
+def solve_throw_chair(seed=2): return throw((.17, .20, .945), -68, 1.50, .98, .52, 4, seed, CHAIR, lambda P: P[:, 2] > .1, shift=.06)
+SOLVE['throw_sofa'], SOLVE['throw_chair'] = solve_throw_sofa, solve_throw_chair
+
+
+def throw_mesh(name, S, L, W, mat, tile, nl, nw, thick=.0075, seg=5, sides=5):
+    """The settled cloth as a thing with thickness and fringe; the underside only where it can be seen."""
+    P0, near = S['P'], S['near']; z = (nl / (P0.shape[0] - 1), nw / (P0.shape[1] - 1)); gi, gj = np.linspace(0, P0.shape[0] - 1, nl + 1), np.linspace(0, P0.shape[1] - 1, nw + 1); G = np.meshgrid(gi, gj, indexing='ij'); sm = ndi.gaussian_filter(P0, (.7, .7, 0), mode='nearest'); sm = P0 + (sm - P0) * .8
+    P = np.stack([ndi.map_coordinates(sm[..., c], G, order=3, mode='nearest') for c in range(3)], -1); dl, dw = np.gradient(P, axis=0), np.gradient(P, axis=1); n = unit(np.cross(dl, dw)); nr = ndi.map_coordinates(near, G, order=1, mode='nearest')
+    V = np.concatenate([(P + n * thick * .5).reshape(-1, 3), (P - n * thick * .5).reshape(-1, 3)]); m = (nl + 1) * (nw + 1); u, v = np.meshgrid(np.linspace(0, L, nl + 1) / tile, np.linspace(0, W, nw + 1) / tile, indexing='ij'); uv = np.stack([v, u], -1).reshape(-1, 2); F = grid_faces(nl + 1, nw + 1)
+    top = BVHTree.FromPolygons([Vector(q) for q in V[:m]], F); C = P[:-1, :-1] + (P[1:, 1:] - P[:-1, :-1]) / 2; back = []
+    for f in F:
+        c = P.reshape(-1, 3)[list(f)].mean(0); nn = n.reshape(-1, 3)[f[0]]; h = top.ray_cast(Vector(c - nn * thick * .8), Vector(-nn), .05)[0]
+        if nr.reshape(-1)[f[0]] > .030 and h is None: back.append(tuple(i + m for i in f[::-1]))
+    rim = [i for i in range(nw + 1)], [nl * (nw + 1) + i for i in range(nw + 1)][::-1], [i * (nw + 1) for i in range(nl + 1)][::-1], [i * (nw + 1) + nw for i in range(nl + 1)]; E = []
+    for r in rim: E += [(r[k + 1], r[k], r[k] + m, r[k + 1] + m) for k in range(len(r) - 1)]
+    F = F + back + E; uv2 = np.vstack([uv, uv + .013]); used = sorted({i for f in F for i in f}); re = {q: i for i, q in enumerate(used)}; B = Parts(); B.add(V[used], [tuple(re[i] for i in f) for f in F], uv2[[i for f in F for i in f]]); K = Parts(); rng = np.random.default_rng(3)
+    for e in S['fringe']:
+        for c in e: c = curve(c, seg + 1); s = np.linspace(0, 1, seg + 1); K.add(*(lambda V, F, U: (V, F, np.column_stack([U[:, 0] / TAU / .0044 * 1.0, U[:, 1] / .06])))(*sweep(c, ring(sides), .0044 * (1 - .15 * s + .18 * (s > .95)) * rng.uniform(.85, 1.15), rough=.05, seed=int(rng.integers(1 << 30)), tile=1.)))
+    return [B.object(name, mat), K.object(name + '_fringe', wool_cord())]
+
+
+def throw_on_sofa():
+    """Herringbone throw over the right arm (+X, seen from the front) of the Chesterfield abo_model(SOFA), placed at the origin, which faces -Y."""
+    return throw_mesh('throw_sofa', solved('throw_sofa', seed=1), 1.62, 1.02, wool_herringbone(), .2048, 70, 46)
+def throw_on_chair():
+    """Tartan throw over the back and one arm of the wing chair abo_model(CHAIR), placed at the origin, which faces -Y."""
+    return throw_mesh('throw_chair', solved('throw_chair', seed=2), 1.50, .98, wool_tartan(), .2176, 62, 42)
+
+
+# ---------------------------------------------------------------- cushions
+def recoloured(src, name, colour, res='2k', gain=1., kind='diff'):
+    """A textile of Poly Haven in another colour: only its lightness is kept (gain: how strongly it varies)."""
+    def draw(): g = picture(tex(src, kind, res)) @ np.array([.3, .5, .2]); save(name, np.asarray(colour) * ((g / g.mean()) ** gain)[..., None], True)
+    return made([name], draw)[0]
+
+
+def cable_knit(name, colour, seed=0):
+    """Hand-knitted wool, 1024 px = .24 m: cables of two strands between ribs of purl. Drawn leg by leg, each a plump strand of yarn."""
+    names = [f'{name}_{k}.png' for k in 'cnr']
+    def draw():
+        n = 1024; S = .24 / n; Z, T, D = np.full((n, n), -20.), np.zeros((n, n)), np.zeros((n, n)); rng = np.random.default_rng(seed); rows = 32; ry = n / rows
+        def leg(x0, y0, x1, y1, r, z0, z1, t):
+            L = math.hypot(x1 - x0, y1 - y0); ux, uy = (x1 - x0) / L, (y1 - y0) / L; m = int(L / 2 + r + 3); cx, cy = (x0 + x1) / 2, (y0 + y1) / 2; I, J = np.arange(int(cy) - m, int(cy) + m + 1), np.arange(int(cx) - m, int(cx) + m + 1); X, Y = np.meshgrid(J + .5 - x0, I + .5 - y0); a = X * ux + Y * uy; b = -X * uy + Y * ux
+            q = np.clip(a / L, 0, 1); d = np.hypot(np.where((a < 0) | (a > L), a - q * L, 0) * .9, b) / (r * (.72 + .42 * np.sin(math.pi * np.clip(q, .04, .96)))); h = np.sqrt(np.clip(1 - d * d, 0, 1)) * r + z0 + (z1 - z0) * q; tw = np.sin(TAU * (a / (r * 1.05) + b / (r * 1.5)))
+            k = np.ix_(I % n, J % n); w = (d < 1) & (h + .05 * r * tw > Z[k]); Z[k] = np.where(w, h + .05 * r * tw, Z[k]); T[k] = np.where(w, t, T[k]); D[k] = np.where(w, tw, D[k])
+        def stitch(x, y, w, z, sl):                                 # one knitted V, leaning with its strand
+            t = rng.normal(0, .06); j = rng.normal(0, .5, 4)
+            for s in (-1, 1): leg(x + s * w * .50 + j[0], y + ry * .62 + j[1], x + s * w * .06 - sl * ry + j[2], y - ry * .52 + j[3], w * .33, z + 1.5, z - 2.5, t)
+        P = n / 4; place_ = lambda q, h: (1 - 2 * ((math.floor(q / 8) + h) % 2)) * math.cos(math.pi * float(smooth(1.5, 6.5, q % 8)))                    # where a strand is, -1..1
+        for c in range(4):                                           # four repeats of cable and rib across
+            x0 = c * P
+            for r in range(rows):
+                y = (r + .5) * ry
+                for i in range(3): x = x0 + P * (.025 + .058 * i) + rng.normal(0, .6); leg(x - 6.5, y, x + 6.5, y + rng.normal(0, .6), 6.4, -4, -4, rng.normal(0, .05)); leg(x - 6.5, y + ry / 2, x + 6.5, y + ry / 2, 5.4, -7, -7, rng.normal(0, .05))      # purl between
+                for f in (.235, .955): stitch(x0 + P * f, y, P * .072, 1, 0)
+                for h in range(2):                                   # the two strands change places every eight rows
+                    q = r + .5; sl = place_(q + .5, h) - place_(q - .5, h); sl = sl if abs(sl) < 1 else 0; over = math.sin(math.pi * float(smooth(1.5, 6.5, q % 8))) * (1 if (math.floor(q / 8) + h) % 2 == 0 else -1)
+                    for i in (-1, 0, 1): stitch(x0 + P * (.60 + .125 * place_(q, h)) + i * P * .076, y, P * .078, 7 + 9 * over - 2.2 * abs(i), sl * P * .125 / ry)
+        Z = np.maximum(Z, -13); cav = np.clip((ndi.gaussian_filter(Z, 9, mode='wrap') - Z) / 9, 0, 1); deep = smooth(2, -12, ndi.gaussian_filter(Z, 3, mode='wrap')); hair = noise(n, n, 1.1, 5, seed + 2, 2) * .6 + noise(n, n, 5, 1.1, seed + 3, 2) * .6
+        C = np.asarray(colour) * ((1 + T + .10 * D + .12 * hair + .06 * noise(n, n, 200, 200, seed + 4, 2)) * (1 - .72 * cav) * (1 - .45 * deep))[..., None]; fz = np.zeros((n, n))
+        for _ in range(3600):
+            a, b, w = rng.random() * n, rng.random() * n, rng.random() * TAU; s = np.arange(int(rng.uniform(12, 38))); g = w + rng.normal(0, .06) * s; np.maximum.at(fz, (((b + np.cumsum(np.sin(g))) % n).astype(int), ((a + np.cumsum(np.cos(g))) % n).astype(int)), rng.uniform(.3, 1))
+        fz = np.clip(ndi.gaussian_filter(fz, .7, mode='wrap') * 1.5, 0, 1); C = mix(C, np.asarray(colour) * 1.5 + .012, .35 * fz)
+        save(names[0], C, True); save(names[1], normal_map(ndi.gaussian_filter(Z, 1.0, mode='wrap') * S * .85 + .00005 * hair + .0001 * fz, S)); save(names[2], np.clip(.92 - .03 * hair, .8, 1))
+    return made(names, draw)
+
+
+def solve_cushion(size, fill, seed, chop=0.):
+    """Two squares sewn together and filled, standing against a wall on a seat till they slump. fill: how full, of what the cover could hold."""
+    reset(); n = 46; a = np.linspace(-size / 2, size / 2, n + 1); rng = np.random.default_rng(seed); X, Z = np.meshgrid(a, a); r = lambda q: np.clip(1 - (2 * abs(q) / size) ** 2, 0, 1); h = .035 * np.sqrt(r(X) * r(Z)) + .0012 * noise(n + 1, n + 1, 9, 9, seed) * r(X) * r(Z)
+    f = np.stack([X, -h, Z], -1).reshape(-1, 3); idx = np.arange((n + 1) ** 2).reshape(n + 1, n + 1); inner = idx[1:-1, 1:-1].ravel(); b = f.copy(); b[:, 1] *= -1; back = idx.copy(); back[1:-1, 1:-1] = len(f) + np.arange(len(inner)).reshape(n - 1, n - 1); V = np.vstack([f, b[inner]]); F = grid_faces(n + 1, n + 1)
+    q = back.ravel(); F2 = [tuple(int(q[i]) for i in t)[::-1] for t in F]; V[:, 2] += size / 2 + .012; o = mesh('seat', [(-1, -1, 0), (1, -1, .02), (1, .4, .0), (-1, .4, 0)], [(0, 1, 2, 3)]); y0 = .085; w = mesh('wall', [(-1, y0, -.1), (1, y0, -.1), (1, y0 + .10, 1), (-1, y0 + .10, 1)], [(0, 1, 2, 3)])
+    B = [o, w]; sc = bpy.context.scene; frames = 90
+    if chop:                                                        # the edge of a hand comes down on the top seam and stays there
+        Vh, Fh, _ = sweep([(.01, y, size + .16 + .1 * y) for y in np.linspace(-.35, .35, 8)], ring(14), .024); k = mesh('hand', Vh, Fh); B.append(k); k.keyframe_insert('location', frame=35); k.location.z = -.16 - chop; k.keyframe_insert('location', frame=65)
+    for ob in B: ob.modifiers.new('c', 'COLLISION'); ob.collision.thickness_outer = .004; ob.collision.thickness_inner = .1; ob.collision.cloth_friction = 12
+    vol = size ** 3 * .19 * fill; c = mesh('cloth', V, F + F2); m = c.modifiers.new('cloth', 'CLOTH'); s = m.settings; s.quality = 8; s.mass = .22; s.air_damping = 2; s.tension_stiffness = s.compression_stiffness = 40; s.shear_stiffness = 12; s.bending_stiffness = .35; s.tension_damping = s.compression_damping = 10; s.bending_damping = .5
+    s.use_pressure = True; s.uniform_pressure_force = 0; s.use_pressure_volume = True; s.target_volume = vol; s.pressure_factor = 9; m.collision_settings.distance_min = .004; m.collision_settings.use_self_collision = False; m.point_cache.frame_end = sc.frame_end = frames
+    for t in range(1, frames + 1): sc.frame_set(t)
+    e = c.evaluated_get(bpy.context.evaluated_depsgraph_get()); P = np.empty(len(V) * 3); e.data.vertices.foreach_get('co', P); P = P.reshape(-1, 3); return dict(front=P[idx], back=P[back])
+SOLVE['cushion'] = solve_cushion
+
+
+def cushion(name, mat, tile, size, fill, seed, chop=0., piping=0., n=29):
+    """A filled cover standing on its lower edge, its face toward -Y. piping: radius of a cord in the seam."""
+    S = solved('cushion', size=size, fill=fill, seed=seed, chop=chop); N = S['front'].shape[0] - 1; g = np.linspace(-1, 1, n + 1); g = (np.sign(g) * (1 - (1 - abs(g)) ** 1.12) + 1) / 2 * N; G = np.meshgrid(g, g, indexing='ij'); B = Parts(); P = [np.stack([ndi.map_coordinates(S[k][..., c], G, order=3, mode='nearest') for c in range(3)], -1) for k in ('front', 'back')]
+    m = n + 1; idx = np.arange(m * m).reshape(m, m); back = idx.copy(); back[1:-1, 1:-1] = m * m + np.arange((m - 2) ** 2).reshape(m - 2, m - 2); V = np.vstack([P[0].reshape(-1, 3), P[1][1:-1, 1:-1].reshape(-1, 3)]); F = grid_faces(m, m); uv = np.stack([G[1], G[0]], -1).reshape(-1, 2) / N * size / tile + np.random.default_rng(seed).random(2)
+    U = [uv[i] for f in F for i in f] + [uv[i] * (-1, 1) + .37 for f in F for i in f[::-1]]; q = back.ravel(); F2 = [tuple(int(q[i]) for i in f)[::-1] for f in F]; off = np.array([V[:, 0].mean(), (V[:, 1].min() + V[:, 1].max()) / 2, V[:, 2].min()]); B.add(V - off, F + F2, U)
+    if piping:
+        e = np.concatenate([idx[0, :-1], idx[:-1, -1], idx[-1, :0:-1], idx[:0:-1, 0]]); C = V[e] - off; C = curve(np.vstack([C, C[:1]]), 105); C = C + unit((C - C.mean(0)) * (1, 0, 1)) * piping * .55; C = ndi.gaussian_filter1d(C[:-1], 1., axis=0, mode='wrap'); B.add(*sweep(np.vstack([C, C[:1]]), ring(5), piping, 0, .03, seed, tile=tile, cap=False, up=(0, 1, 0)))
+    o = B.object(name, mat); lo = min(v.co.z for v in o.data.vertices); o.data.transform(Matrix.Translation((0, 0, -lo))); return o
+
+
+RUST, FOREST, CREAM, DARK = (.235, .058, .018), (.030, .062, .034), (.56, .48, .365), (.050, .026, .016)
+def cushions():
+    """Four cushions, each standing on its lower edge round its own origin, face toward -Y: rust velvet with piping, forest green cable knit,
+    cream linen, dark brown leather with piping."""
+    vel = pbr('cushion_velvet', color=recoloured('velour_velvet', 'velvet_rust.png', RUST, gain=1.3), normal=tex('velour_velvet', 'nor_gl'), rough=.62, sheen=.8)
+    c, n, r = cable_knit('knit_forest', FOREST, 5); knit = pbr('cushion_knit', color=c, normal=n, rough=r, sheen=.3)
+    lin = pbr('cushion_linen', color=recoloured('rough_linen', 'linen_cream.png', CREAM, gain=1.8), normal=tex('rough_linen', 'nor_gl'), rough=.88, sheen=.15, bump=1.2)
+    lea = pbr('cushion_leather', color=recoloured('brown_leather', 'leather_dark.png', DARK, gain=1.1, kind='albedo'), normal=tex('brown_leather', 'nor_gl'), rough=tex('brown_leather', 'rough'))
+    return [cushion('cushion_velvet', vel, .30, .52, .60, 1, .045, .0042), cushion('cushion_knit', knit, .24, .48, .58, 2), cushion('cushion_linen', lin, .30, .53, .52, 3, .02), cushion('cushion_leather', lea, .50, .48, .56, 4, 0., .0040)]
+
+
+# ---------------------------------------------------------------- curtains
+def solve_curtain(width, height, open, seed):
+    """Hangs a pleated length of linen from its heading and lets it break on the floor."""
+    reset(); W = width * 1.9; X = width * (1 - open); folds = max(4, round(W / .185)); nu = min(150, max(60, round(W / .0145))); L = height + .035; nz = round(L / .036); V = []
+    rng = np.random.default_rng(seed); q = np.linspace(0, 1, nu + 1); low = lambda m, k: np.interp(q, np.linspace(0, 1, m), k * rng.normal(0, 1, m)); ph = np.cumsum(1 + low(folds + 2, .14)); ph = ph / ph[-1] * folds * TAU; am, d1, d2, a1, a2 = 1 + low(2 * folds, .10), low(folds // 2 + 2, 1.), low(folds + 1, .55), low(folds + 1, .30), low(folds // 2 + 2, .25)
+    for i in range(nz + 1):                                          # regular pleats at the heading, which wander, part and join on the way down
+        z = i / nz; k = float(smooth(.02, 1., z)); p = np.sin(ph + d1 * k * .9 + d2 * k ** 2) * np.clip(am + a1 * k + a2 * k ** 2, .35, 1.8); goal = X * (1 + .10 * k); lo, hi = 0., 1.9
+        for _ in range(30): a = (lo + hi) / 2; lo, hi = (a, hi) if np.cos(a * p).mean() * W > goal else (lo, a)
+        x, y = np.cumsum(np.cos(a * p)) * W / nu, np.cumsum(np.sin(a * p)) * W / nu; y = y - ndi.gaussian_filter1d(y, nu / folds * .75, mode='nearest'); V.append(np.stack([x - (x[0] + x[-1]) / 2, y, np.full(nu + 1, height - z * L)], -1))
+    V = np.array(V); V[..., 1] += .004 * noise(nz + 1, nu + 1, 14, 12, seed + 3) * np.linspace(0, 1, nz + 1)[:, None]; lift = np.clip(.006 - V[..., 2], 0, 1); V[..., 2] += lift; V[..., 1] -= lift; V = V.reshape(-1, 3)
+    floor = mesh('floor', [(-3, -2, 0), (3, -2, 0), (3, 2, 0), (-3, 2, 0)], [(0, 1, 2, 3)]); wall = mesh('wall', [(-3, .072, -.2), (3, .072, -.2), (3, .072, 4), (-3, .072, 4)], [(0, 1, 2, 3)]); P = fall(V, [f[::-1] for f in grid_faces(nz + 1, nu + 1)], [floor, wall], 90, mass=.30, bend=1.2, stiff=30, gap=.004, quality=6, friction=40, selfgap=.006, pins=[(i, 1.) for i in range(2 * (nu + 1))], damp=1.6); return dict(P=P.reshape(nz + 1, nu + 1, 3))
+SOLVE['curtain'] = solve_curtain
+RING = .046                                                      # from the curtain's top edge up to the middle of the rod
+FLAX = (.33, .255, .175)
+
+
+def curtain(width=1.25, height=2.44, open=.55, seed=1, color=FLAX):
+    """One side of a pair of linen curtains. width: what it covers when drawn, open: the part of that it is pushed aside; its folds run along X round the
+    origin, the room is toward -Y, its top edge at `height`, rings above it for a rod whose middle is at height + RING. It breaks on z = 0."""
+    P0 = solved('curtain', width=width, height=height, open=open, seed=seed)['P']; nz, nu = P0.shape[0] - 1, P0.shape[1] - 1; W = width * 1.9; cols = min(nu, 118); z = 1 - (1 - np.linspace(0, 1, 27)) ** 1.35; G = np.meshgrid(z * nz, np.linspace(0, nu, cols + 1), indexing='ij'); P = np.stack([ndi.map_coordinates(P0[..., c], G, order=3, mode='nearest') for c in range(3)], -1); P[..., 2] = np.maximum(P[..., 2], .002)
+    B = Parts(); F = [f[::-1] for f in grid_faces(len(z), cols + 1)]; uv = np.stack([G[1] / nu * W, -G[0] / nz * (height + .035)], -1).reshape(-1, 2) / .32; B.add(P.reshape(-1, 3), F, uv[[i for f in F for i in f]]); tag = '_'.join(f'{c:.3f}' for c in color); lin = pbr('curtain_linen' + ('' if color == FLAX else '_' + tag), color=recoloured('rough_linen', f'linen_{tag}.png', color, gain=2.1), normal=tex('rough_linen', 'nor_gl'), rough=.9, sheen=.15, bump=1.3, two_sided=True)
+    top = P0[0]; d = top[:, 1]; crest = [1] + [i for i in range(5, nu - 5) if d[i] == d[i - 4:i + 5].max()] + [nu - 1]; R = Parts(); rng = np.random.default_rng(seed); yc = float(d.mean()); t = np.linspace(0, TAU, 17); r = .0235
+    for c in crest:                                                  # iron rings, each with its clip
+        x, y = top[c, 0], top[c, 1]; ln = rng.normal(0, .10); R.add(*sweep(np.column_stack([x + r * np.sin(ln) * np.cos(t), yc + r * np.cos(t), height + RING - .0085 + r * np.sin(t)]), ring(6), .0024, seed=int(c), cap=False, up=(1, 0, 0)))
+        R.add(*sweep([(x, yc + (y - yc) * .15, height + RING - .0325), (x, y, height + .006), (x, y, height - .016)], ring(5), np.array([.0022, .0024, .0030]), seed=int(c) + 500, up=(1, 0, 0)))
+    return [B.object('curtain', lin), R.object('curtain_rings', iron(), 50)]
+
+
+def curtain_rod(length=2.4):
+    """Blackened iron rod along X round its own axis, with forged finials, on brackets that reach .085 back to a wall at +Y. length: between the finials."""
+    B = Parts(); h = length / 2; B.add(*sweep(np.stack([np.linspace(-h, h, 13), np.zeros(13), np.zeros(13)], -1), ring(12), .0115, 0, .012, 1))
+    for sg in (-1, 1): B.add(*lathe([(.0115, -.004), (.0165, 0), (.0175, .006), (.0120, .012), (.0095, .020), (.0130, .026), (.0225, .036), (.0275, .048), (.0265, .062), (.0190, .076), (.0100, .086), (.0065, .092), (.0072, .097), (.0040, .102), (0, .1035)], 18, (sg * h, 0, 0), (sg, 0, 0), seed=3 + sg, rough=.012))
+    for i, x in enumerate((-h + .06, h - .06) if length < 2.7 else (-h + .06, 0, h - .06)):
+        B.add(*sweep(curve([(x, .085, -.034), (x, .060, -.036), (x, .030, -.034), (x, .006, -.0215), (x, -.012, -.0135), (x, -.0165, -.002), (x, -.0165, .006)], 16), SQUARE, np.stack([np.full(16, .0068), np.linspace(.0050, .0030, 16)], -1), 0, .04, 20 + i, up=(1, 0, 0))); B.add(*lathe([(0, 0), (.0215, .0005), (.0225, .003), (.0200, .0055), (.0100, .0075), (0, .0078)], 16, (x, .085, -.034), (0, -1, 0), seed=30 + i))
+    return [B.object('curtain_rod', iron(), 50)]
+
+
+# ---------------------------------------------------------------- the sheepskin
+def fleece():
+    """Locks of wool (upper half, four of them side by side, tips down) and the felt of curls beneath them (lower half, the whole skin)."""
+    def draw():
+        import cv2
+        k = 2; W, H = 1024 * k, 512 * k; rng = np.random.default_rng(91); al = np.zeros((H, W), np.uint8); sh = np.zeros((H, W), np.uint8)
+        def strand(P, v, w):
+            q = np.round(P * 16).astype(np.int32).reshape(-1, 1, 2); cv2.polylines(sh, [q], False, int(np.clip(v * .55, 0, 255)), w + 2, cv2.LINE_AA, 4); cv2.polylines(sh, [q], False, int(np.clip(v, 0, 255)), w, cv2.LINE_AA, 4); return q
+        t = np.linspace(0, 1, 60)
+        for c in range(4):
+            cx, w = (c + .5) * W / 4, W / 4 * .40; subs = [(rng.uniform(-.75, .75), rng.uniform(-.35, .35), rng.random() * TAU, rng.uniform(5.2, 7.5), rng.uniform(.62, 1.)) for _ in range(6)]
+            for n in range(620):
+                s = subs[rng.integers(6)]; d = n / 620; r = rng.normal(0, .26); e = min(.985, s[4] * rng.uniform(.80, 1.02)); u = t * e; g = 1 - .82 * u ** 1.5; ph = s[2] + rng.normal(0, .35)
+                x = cx + w * ((s[0] * (1 - .55 * u) + s[1] * u) + r * g) + (4 + 13 * u) * k * np.sin(TAU * s[3] * u + ph) * (1 - .3 * u); y = H * (.02 + .95 * u) + 5 * k * np.cos(TAU * s[3] * u + ph); q = strand(np.stack([np.clip(x, (c + .01) * W / 4, (c + .99) * W / 4), y], -1), 80 + 150 * d + rng.normal(0, 22), k); cv2.polylines(al, [q], False, 255, k + 1, cv2.LINE_AA, 4)
+        L1, A1 = [cv2.resize(a, (1024, 512), interpolation=cv2.INTER_AREA).astype(float)[::-1] / 255 for a in (sh, al)]; sh[:] = 40; al[:] = 0
+        for n in range(26000):                                       # underneath: curls every which way
+            x, y, a, R = rng.random() * W, rng.random() * H, rng.random() * TAU, rng.uniform(4, 11) * k; s = np.linspace(0, rng.uniform(2, 5), 16); strand(np.stack([x + R * np.cos(a + s) + 5 * k * s * math.cos(a), y + R * np.sin(a + s) + 5 * k * s * math.sin(a)], -1), 60 + 150 * n / 26000 + rng.normal(0, 20), k)
+        L2 = cv2.resize(sh, (1024, 512), interpolation=cv2.INTER_AREA).astype(float)[::-1] / 255; v = np.linspace(0, 1, 512)[:, None]; L = np.concatenate([L2, L1]); C = mix((.115, .078, .042), (.66, .575, .445), np.clip(L * 1.12, 0, 1) ** 1.05)
+        root = np.concatenate([np.full((512, 1), .55), smooth(.35, 1., v)]); C = mix(C, C * np.array([.74, .64, .50]), root * np.ones((1, 1024)) * .85); al = np.concatenate([np.ones((512, 1024)), np.clip(A1 * 1.15, 0, 1)]); solid = al > .02; idx = ndi.distance_transform_edt(~solid, return_distances=False, return_indices=True); C = C[idx[0], idx[1]]
+        save('fleece_c.png', np.concatenate([C, al[..., None]], -1), True); save('fleece_n.png', normal_map(ndi.gaussian_filter(L, .8) * .0016, .00018, (False, False)))
+    c, n = made(['fleece_c.png', 'fleece_n.png'], draw); return pbr('fleece', color=c, normal=n, rough=.93, sheen=.5, alpha=True, two_sided=True)
+
+
+def sheepskin(length=1.05, locks=1330, seed=1):
+    """A natural long-wool sheepskin lying flat, neck toward +X, about 1.05 x .72, on z = 0. Alpha-cut locks over a felt of curls."""
+    rng = np.random.default_rng(seed); B = Parts(); sc = length / 1.05; K = np.array([(0, .50), (.35, .47), (.70, .37), (.95, .30), (1.12, .335), (1.30, .375), (1.55, .315), (1.85, .29), (2.12, .325), (2.36, .43), (2.62, .47), (2.90, .435), (math.pi, .425)])          # neck, forelegs, waist, hind legs, tail
+    wob = [(k, *rng.normal(0, .010, 2)) for k in (5, 8, 11, 17)]; rim = lambda a: (np.interp(abs((a + math.pi) % TAU - math.pi), K[:, 0], ndi.gaussian_filter1d(K[:, 1], .5, mode='nearest')) + sum(p * np.cos(k * a) + q * np.sin(k * a) for k, p, q in wob)) * sc; na, nr = 52, 9
+    lump = noise(128, 128, 14, 14, 92, 3)
+    def lie(x, y):
+        a = np.arctan2(y, x); q = np.hypot(x, y) / rim(a); return (.020 * np.clip(1 - q ** 5, 0, 1) + .0055 * sample(lump, (y + .6) * 100, (x + .6) * 100)) * (q < 1) + .003, q
+    V = [(0, 0, float(lie(np.array(0.), np.array(0.))[0]))]
+    for i in range(1, nr + 1):
+        a = np.arange(na) * TAU / na; q = (i / nr) ** .85 * .985; x, y = q * rim(a) * np.cos(a), q * rim(a) * np.sin(a); z = lie(x, y)[0] if i < nr else np.full(na, .001); V += list(zip(x, y, z))
+    V = np.array(V); F = [(0, 1 + j, 1 + (j + 1) % na) for j in range(na)] + [(1 + i * na + j, 1 + (i + 1) * na + j, 1 + (i + 1) * na + (j + 1) % na, 1 + i * na + (j + 1) % na) for i in range(nr - 1) for j in range(na)]; uv = np.column_stack([.5 + V[:, 0] / 1.2 / sc, .25 + V[:, 1] / 1.2 / sc * .5]); B.add(V, F, uv[[i for f in F for i in f]])
+    sw = noise(64, 64, 20, 20, 93, 2); n = 0; edge = locks // 5
+    while n < locks:                                                 # locks fall away from the spine and toward the tail, each a little its own way
+        if n < edge: a = (n + rng.random()) * TAU / edge; q = rng.uniform(.90, .99); x, y = q * rim(a) * math.cos(a), q * rim(a) * math.sin(a)
+        else: x, y = rng.uniform(-.55, .55) * sc, rng.uniform(-.42, .42) * sc
+        z, q = [float(k) for k in lie(np.array(x), np.array(y))]
+        if q > .995: continue
+        g = np.array([-.55 + 1.1 * x * (q ** 2), 2.4 * y + .25 * np.sign(y)]); out = np.array([x, y]) / (math.hypot(x, y) + 1e-6); g = g / np.linalg.norm(g) * (1 - q ** 4) + out * q ** 4 * 1.3; an = math.atan2(g[1], g[0]) + .75 * float(sample(sw, np.array((y + .6) * 50), np.array((x + .6) * 50))) + rng.normal(0, .40); L, w = rng.uniform(.060, .092), rng.uniform(.026, .040); d = np.array([math.cos(an), math.sin(an), 0]); s = np.array([-d[1], d[0], 0]); up = np.array([0, 0, 1.])
+        hgt = rng.uniform(.010, .022) * (1 - .5 * q ** 6); tl = rng.normal(0, .35); s = s * math.cos(tl) + up * math.sin(tl); curl = rng.normal(0, .35); P = []; c = int(rng.integers(4)); fl = rng.random() < .5
+        for i, t in enumerate((0, .36, .72, 1.)):
+            m = np.array([x, y, z - .004]) + d * L * t * .92 + s * (curl * L * .5 * t * t) + up * hgt * math.sin(math.pi * min(1, t * .95) ** .75); e = m[:2]; zz, qq = [float(k) for k in lie(np.array(e[0]), np.array(e[1]))]; m[2] = max(m[2], (zz if qq < 1 else .002) + .003 * (1 - t) + .001)
+            ww = w * (.62, 1., .92, .45)[i] * .5; P += [m - s * ww - up * .003, m + up * .0042, m + s * ww - up * .003]
+        P = np.array(P); P[:, 2] = np.maximum(P[:, 2], .001); Fq, Uq = [], []
+        for i in range(3):
+            v0, v1 = 1 - (0, .36, .72, 1.)[i], 1 - (0, .36, .72, 1.)[i + 1]
+            for j in range(2): u0, u1 = [(c + .02 + .96 * ((1 - k) if fl else k)) / 4 for k in (j / 2, j / 2 + .5)]; Fq.append((i * 3 + j, i * 3 + j + 3, i * 3 + j + 4, i * 3 + j + 1)[::-1]); Uq += [(u0, .502 + .496 * v0), (u0, .502 + .496 * v1), (u1, .502 + .496 * v1), (u1, .502 + .496 * v0)][::-1]
+        B.add(P, Fq, Uq); n += 1
+    return [B.object('sheepskin', fleece())]
+
+
+if __name__ == '__main__' and '--solve' in sys.argv:
+    name, kw, out = sys.argv[2:5]; r = SOLVE[name](**json.loads(kw)); np.savez_compressed(out + '.part.npz', **r); os.replace(out + '.part.npz', out); sys.exit()

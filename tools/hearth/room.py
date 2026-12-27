@@ -17,6 +17,7 @@ from shell import X0, X1, Y0, Y1, H, FX, BREAST, HEARTH, OPEN_W, OPEN_H, WIN, WI
 OUT = []
 MANTEL = 1.495                                            # top of the mantel beam
 LAMPS = []                                                # (bulb, power in watts, shade object or None)
+STEAM, LANTERN = [], []                                   # where something hot steams; the lantern that wants a candle
 CANDLES = []                                              # tips of the wicks: (x, y, z, height of the flame)
 
 
@@ -76,8 +77,7 @@ def optional(module, call):
     """Runs call(module) if that part of the room exists already."""
     try: m = importlib.import_module(module)
     except ImportError as e: print('without', module, e); return None
-    try: return call(m)
-    except AttributeError as e: print('without', module, e); return None
+    return call(m)
 
 
 def split_shade(o, z0, bulb, watts, tone=(1., .60, .30), glow=1.):
@@ -135,7 +135,7 @@ def furnish(M):
     ph('tea_set_01', on(-.18, .20), 200, 1., 2600, only=['teapot_01', 'teapot_01_lid'], tag='teapot')
     for dx, dy, a, c in ((.14, .26, 40, '01'), (-.28, -.24, 160, '02')):
         x, y, _ = on(dx, dy); ph('tea_set_01', (x, y, tz), a, 1., 900, only=[f'saucer_circular_0{3 if c == "01" else 4}'], tag='saucer'); ph('tea_set_01', (x, y, tz + .011), a, 1., 1500, only=[f'cup_small_{c}'], tag='cup')
-    ph('brass_candleholders', on(.30, .02), 0, .62, 1500, only=['candleholder_01'], tag='candle'); CANDLES.append((CT[0] + .30, CT[1] + .02, 0, .024))
+    without(ph('brass_candleholders', on(.30, .02), 0, .62, 1500, only=['candleholder_01'], tag='candle'), 'flame'); STEAM.append((CT[0] + .14, CT[1] + .26, tz + .06)); CANDLES.append((CT[0] + .30, CT[1] + .02, 0, .024))
 
     # ---- lamps: on the console, behind the sofa, by the window, on the commode ----
     table_lamp('B075X2FZSM', (.655, .13, TABLE_Z), 20, .92, .50, .71, 20.)
@@ -165,11 +165,137 @@ def furnish(M):
     ph('brass_goblets', (X1 - .40, 1.52, cz), 0, .55, 900, only=['goblet_01']); ph('brass_goblets', (X1 - .34, 1.44, cz), 50, .55, 900, only=['goblet_02'])
     ph('marble_bust_01', (X1 - .27, 2.0, cz), -70, .80, 6000)
     # ---- whatever the others built ----
-    optional('hearthside', lambda m: hearthside(m, sofa, chair)); optional('library', lambda m: library(m))
+    optional('hearthside', lambda m: hearthside(m, sofa, chair, M)); optional('library', lambda m: library(m, M)); walls()
 
 
-def hearthside(m, sofa, chair): pass
-def library(m): pass
+def put(objs, at, yaw=0, lean=0, **kw):
+    """Like place(), but round the parts' own origin: those built here know where they stand."""
+    M = Matrix.Translation(Vector(at)) @ Matrix.Rotation(math.radians(yaw), 4, 'Z') @ Matrix.Rotation(math.radians(lean), 4, 'X')
+    for o in objs: o.data.transform(M @ o.matrix_world); o.matrix_world = Matrix.Identity(4)
+    return keep(objs, **kw)
+
+
+def fine(objs, size):
+    """Corners close enough together to carry the light, for what is lit in its corners."""
+    for o in objs:
+        bm = bmesh.new(); bm.from_mesh(o.data)
+        for _ in range(4):
+            long = [e for e in bm.edges if e.calc_length() > size]
+            if not long: break
+            bmesh.ops.subdivide_edges(bm, edges=long, cuts=1, use_grid_fill=False); bmesh.ops.triangulate(bm, faces=[f for f in bm.faces if len(f.verts) > 4])
+        bm.to_mesh(o.data); bm.free()
+    return objs
+
+
+def without(objs, *words):
+    """Takes off the faces whose material is called so: painted flames, and glass that would only cost a pass."""
+    for o in objs:
+        bad = {i for i, m in enumerate(o.data.materials) if m and any(w in m.name for w in words)}
+        if not bad: continue
+        bm = bmesh.new(); bm.from_mesh(o.data); bmesh.ops.delete(bm, geom=[f for f in bm.faces if f.material_index in bad], context='FACES'); bm.to_mesh(o.data); bm.free()
+    for o in [o for o in objs if not o.data.polygons]:
+        objs.remove(o)
+        if o in OUT: OUT.remove(o)
+        bpy.data.objects.remove(o)
+    return objs
+
+
+def picture_light(M, metal, x, z):
+    """A brass picture light over the painting: a tube open at the bottom, on two arms from the wall."""
+    bm = bmesh.new(); uv = bm.loops.layers.uv.new('UVMap'); n, r, L = 14, .021, .17; y = BREAST - .175; tilt = .35
+    for rr, sign in ((r, 1), (r - .0022, -1)):
+        ring = [[bm.verts.new((x + e * L, y + rr * math.sin(a + tilt), z + rr * math.cos(a + tilt))) for a in [math.radians(-118 + 236 * i / n) for i in range(n + 1)]] for e in (-1, -.5, 0, .5, 1)]
+        for a, b in zip(ring, ring[1:]):
+            for i in range(n): bm.faces.new([a[i], b[i], b[i + 1], a[i + 1]][::sign])
+        for q, d in ((ring[0], -1), (ring[-1], 1)): bm.faces.new((q if sign * d > 0 else q[::-1]))
+    o = [add('picture_light', bm, metal, angle=35)]; box_uv(o[0], .3)
+    for e in (-.07, .07): o.append(block('picture_light', (.008, .15, .008), (x + e, BREAST - .10, z + r + .004), metal, bevel=.0025, uv=.3))
+    o.append(block('picture_light', (.20, .014, .045), (x, BREAST - .022, z + r + .004), metal, bevel=.004, uv=.3))
+    for q in o[1:]: q.data.transform(Matrix.Translation(Vector((0, 0, 0))))
+    keep([join(o, 'picture_light')])
+    for e in (-.105, 0, .105): LAMPS.append(((x + e, y + .001, z - .002), 1.5, 'picture_light', .009))
+
+
+def hearthside(m, sofa, chair, M):
+    put(m.log_fire(), (FX, 3.955, HEARTH), name=None)
+    # logs piled in an iron rack between the clock and the chimney
+    X = -4.03; put(m.log_stack(), (X, 4.0, .055)); iron = M['iron']; rack = []
+    for x in (-.300, .300):
+        for y in (3.84, 4.13): rack.append(block('rack', (.016, .016, 1.06), (X + x, y, .53), iron, bevel=.0025, uv=.3))
+        for z in (.045, .60, 1.05): rack.append(block('rack', (.012, .29, .012), (X + x, 3.985, z), iron, bevel=.002, uv=.3))
+    for y in (3.84, 4.13): rack.append(block('rack', (.60, .016, .016), (X, y, .045), iron, bevel=.0025, uv=.3))
+    keep([join(rack, 'rack')])
+    put(m.log_basket(), (-3.36, 3.39, HEARTH + .004), 8); put(m.fire_tools(), (-1.50, 3.46, HEARTH + .003), 18)
+    top = bounds([o for o in OUT if o.name.startswith('fancy_picture')])[1].z; picture_light(M, m.brass(), FX + .02, top + .05)
+soft(m)
+
+
+def soft(m):
+    """Wool, linen and velvet, as far as they are made."""
+    SOFA, CHAIR, turned = (-4.36, 1.50, 0), (-1.00, 2.36, 0), dict(sofa=90, chair=-50)
+    has = lambda f: hasattr(m, f) or print('no', f, 'yet')
+    if has('throw_on_sofa'): put(m.throw_on_sofa(), SOFA, turned['sofa'])
+    if has('throw_on_chair'): put(m.throw_on_chair(), CHAIR, turned['chair'])
+    if has('cushions'):
+        velvet, knit, linen, leather = m.cushions(); seat = [o for o in OUT if o.name.startswith('B0714QGC72')]; back = -4.36
+        for c, y, dx, yaw, lean in ((velvet, .92, -.10, 78, -20), (linen, 1.24, .02, 97, -26), (knit, 2.02, -.08, 104, -21)): put([c], (back + dx, y, drop((back + dx + .06, y), seat, 1.0) + .004), yaw, lean)
+        a = math.radians(turned['chair']); x, y = CHAIR[0] + .02 * math.cos(a) - .10 * math.sin(a), CHAIR[1] + .02 * math.sin(a) + .10 * math.cos(a)
+        put([leather], (x, y, drop((x, y), [o for o in OUT if o.name.startswith('B071W5V75T')], .7) + .004), turned['chair'] + 6, -16)
+    if has('curtain') and has('curtain_rod'):
+        y0, y1 = WIN_W['y']; z = 2.52; x = X0 + .088; put(m.curtain_rod(2.78), (x, (y0 + y1) / 2, z), 90)
+        for k, y in enumerate((y0 - .13, y1 + .13)): put(m.curtain(height=z - m.RING, seed=k + 1), (x, y, .003), 90)
+    if has('sheepskin'): put(m.sheepskin(), (-1.78, 2.70, .010), 24)
+
+
+def library(m, M):
+    # ---- under and round the turntable ----
+    c = m.console(); put(c, (0, 0, 0), bake='map', dens=1.25)
+    for o in c:
+        if 'top' in o.name: o['dens'] = 2.2
+        if 'records' in o.name: o['bake'] = 'vert'
+    put(m.receiver(), m.RECEIVER_AT); put(m.headphones(), (-.62, .02, TABLE_Z), 22); abo('B07HSJVP5C', (-.97, .07, TABLE_Z), 30, .72, 5000)     # nothing tall between the eye and the fire
+    put(m.mug(), (-.325, -.085, TABLE_Z), -150); STEAM.append((-.325, -.085, TABLE_Z + .085))
+    put(m.reading_stack(1), (.415, -.045, TABLE_Z), -7); put(m.matchbox(), (-.335, .115, TABLE_Z), 24)
+    put(fine(m.speaker(), .14), (-1.43, .06, 0), 9); put(fine(m.speaker(), .14), (1.10, .06, 0), -9)
+    put(m.record_crate(), (1.53, .22, 0), -16); put(m.record_sleeve(4), (1.45, -.235, .002), -13, -15)
+    # ---- books: both sides of the window, and the whole wall behind ----
+    P = []
+    for w, x, y, yaw, seed in ((.62, -.995, Y1, 0, 2), (1.0, 1.47, Y1, 0, 5), (3.2, -1.70, Y0, 180, 9)):
+        objs, places = m.bookcase(w, 2.5, seed=seed); a = math.radians(yaw)
+        for o in objs: put([o], (x, y, 0), yaw, **(dict(bake='vert') if 'books' in o.name else dict(bake='map', dens=.95)))
+        P += [(x + q[0] * math.cos(a), y + q[1] * math.cos(a), q[2], q[3], q[4], yaw) for q in places]
+    shelves(P)
+    abo('B07HSGP5PS', (-3.62, Y0 + .30, 0), 180, 1., 4000)
+    # ---- a book and a pair of glasses left on the table, books by the chair ----
+    CT = [o for o in OUT if o.name.startswith('B07HSG8DPR')]; at = (-2.60, 1.40); z = drop(at, CT); put(m.open_book(), (*at, z), 158)
+    ph('round_spectacles', (at[0] - .02, at[1] - .015, z + .017), 200, .92, 3600)
+    put(m.reading_stack(2), (-.42, 2.20, .002), 38); put(m.mug(), (-.10, 2.93, drop((-.10, 2.93), [o for o in OUT if o.name.startswith('side_table')])), 60)
+
+
+def shelves(P):
+    """What stands between the books. Each spot gets what fits it, no two alike beside each other."""
+    kinds = [('abo', 'B07B8NZQ68', .16, .23, 1., 2200), ('ph', 'horse_statue_01', .16, .22, .95, 5000), ('abo', 'B07B8PXTSY', .11, .26, .9, 1800), ('ph', 'Camera_01', .21, .10, .82, 5200), ('ph', 'ceramic_vase_02', .22, .31, .78, 3000),
+             ('ph', 'potted_plant_04', .16, .20, .75, None), ('ph', 'brass_vase_03', .12, .30, .62, 2200), ('ph', 'brass_goblets', .10, .16, .62, 900), ('abo', 'B07HSJVP5C', .20, .38, .62, 3000)]
+    last = {}; n = 0
+    for x, y, z, w, h, yaw in P:
+        for k in range(len(kinds)):
+            kind, name, kw, kh, s, faces = kinds[(n + k) % len(kinds)]
+            if kw * s > w - .01 or kh * s > h - .015 or any(abs(x - q[0]) + abs(z - q[1]) < 1.0 for q in last.get(name, [])): continue
+            a = yaw + random.Random(n).uniform(-22, 22)
+            if kind == 'abo': abo(name, (x, y, z), a, s, faces)
+            else: ph(name, (x, y, z), a, s, faces, **(dict(only=['goblet_01']) if name == 'brass_goblets' else dict(only=['Camera_01']) if name == 'Camera_01' else {}))
+            last.setdefault(name, []).append((x, z)); n += k + 1; break
+
+
+def walls():
+    """Pictures and plants where the room would look bare."""
+    without(ph('hanging_picture_frame_03', (1.0, Y0 + .02, 1.62), 180, 1.25, 3000, ground=False, only=['frame_03'], bake='map', dens=1.3), 'glass')
+    abo('B073P1CJTZ', (X0 + .012, -.95, 1.62), 90, 1.35, 456, bake='map', dens=1.4)
+    # a lantern on the hearth, its candle lit
+    lan = without(ph('wooden_lantern_01', (-1.24, 3.34, HEARTH + .003), 24, .62, 5000), 'glass'); lo, hi = bounds(lan); LANTERN.append(((lo.x + hi.x) / 2, (lo.y + hi.y) / 2, lo.z, lan))
+    # dry branches in a tall vase by the commode
+    v = ph('antique_ceramic_vase_01', (1.62, 2.62, 0), 0, 1., 5000); top = bounds(v)[1].z; br = ph('dry_branches_medium_01', (1.62, 2.62, top - .30), 30, .95, None, only=['_a', '_c'], ground=True)
+    for k, o in enumerate(br): turn([o], 'X', (72, 84)[k], (1.62, 2.62, top - .06)); turn([o], 'Z', (20, 200)[k], (1.62, 2.62, 0))
 
 
 def candle_heights():
@@ -186,7 +312,7 @@ def build():
         keep([o], bake='none' if glass else 'map', dens=dens.get(base, .85), atlas='A', name=o.name)
     furnish(M); candle_heights(); P = deck_proxy(); print('built', round(time.time() - t, 1), 's')
     sc = bpy.context.scene; import json
-    sc['lamps'] = json.dumps(LAMPS); sc['candles'] = json.dumps(CANDLES)
+    sc['lamps'] = json.dumps(LAMPS); sc['candles'] = json.dumps(CANDLES); sc['steam'] = json.dumps(STEAM)
     return M, OUT, P
 
 

@@ -24,7 +24,7 @@ def put(b):
 
 
 # ---------- pictures ----------
-SIZE = {'floor': 2048, 'stone': 2048, 'plaster': 1024, 'beam': 1024, 'boards': 1024, 'trim': 512, 'slab': 1024, 'firebrick': 512, 'iron': 512, 'brass': 512, 'B0714QGC72': 2048, 'B071W5V75T': 1024, 'B0735VV7XT': 2048, 'B07HSG8DPR': 1024}
+SIZE = {'floor': 2048, 'stone': 2048, 'plaster': 1024, 'beam': 1024, 'boards': 1024, 'trim': 512, 'slab': 1024, 'firebox': 2048, 'fire_logs': 2048, 'fire_embers': 1024, 'fire_grate': 1024, 'iron': 512, 'brass': 512, 'B0714QGC72': 2048, 'B071W5V75T': 1024, 'B0735VV7XT': 2048, 'B07HSG8DPR': 1024}
 FINE = {'B0735VV7XT': 1024, 'floor': 2048}                                                                    # relief smaller than the colour
 srgb = lambda x: np.where(x <= .0031308, x * 12.92, 1.055 * np.clip(x, 0, 1) ** (1 / 2.4) - .055)
 linear = lambda x: np.where(x <= .04045, x / 12.92, ((x + .055) / 1.055) ** 2.4)
@@ -75,8 +75,10 @@ def material(name, small, parts):
     if 'map' not in d: d['color'] = [round(x, 4) for x in m['color']]
     if 'relief' not in d: d['rough'] = round(m['rough'], 3) if not isinstance(m['rough'], list) else .6
     if 'metal' not in d and not isinstance(m['metal'], list) and m['metal']: d['metal'] = round(m['metal'], 3)
-    for k in ('alpha', 'two', 'coat', 'sheen', 'transmission', 'emit', 'emit_strength', 'glow'):
+    for k in ('alpha', 'two', 'coat', 'sheen', 'transmission', 'emit', 'emit_strength'):
         if m.get(k): d[k] = m[k]
+    if isinstance(m.get('emit'), str): d['emitMap'] = save(clean + '-e', load(m['emit'], size), 84); del d['emit']
+    if m.get('glow'): d['glowMap'] = save(clean + '-g', load(m['glow'], size, 'L').convert('RGB'), 82)
     if m['bump'] != 1: d['bump'] = round(m['bump'], 2)
     if shade: d['shade'] = 1
     head['materials'].append(d); names[key] = len(head['materials']) - 1; return names[key]
@@ -171,3 +173,9 @@ if __name__ == '__main__':
     open(f'{OUT}/room.bin', 'wb').write(np.uint32([0x48545248, len(j)]).tobytes() + j + b''.join(blob)); tot = sum(os.path.getsize(f'{OUT}/{f}') for f in os.listdir(OUT))
     print('materials', len(head['materials']), 'draws', len(head['meshes']), 'room.bin', round((pos + len(j)) / 1e6, 2), 'MB, all', round(tot / 1e6, 2), 'MB')
     for f in sorted(os.listdir(OUT), key=lambda f: -os.path.getsize(f'{OUT}/{f}'))[:14]: print('  ', f, round(os.path.getsize(f'{OUT}/{f}') / 1e3), 'kB')
+    js = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'js', 'hearth', 'room.js')
+    if os.path.realpath(OUT) == os.path.realpath(os.path.join(os.path.dirname(js), '..', '..', 'assets', 'hearth')):
+        import hashlib
+        h = hashlib.sha256()
+        for f in sorted(os.listdir(OUT)): h.update(open(f'{OUT}/{f}', 'rb').read())
+        s = open(js).read(); s = re.sub(r"VERSION = '[^']*'", f"VERSION = '{h.hexdigest()[:8]}'", s, count=1); open(js, 'w').write(s); print('version', h.hexdigest()[:8])

@@ -46,7 +46,7 @@ def looks(out):
         d = dict(color=back(i['Base Color'])[0] or list(i['Base Color'].default_value)[:3], alpha=list(back(i['Alpha'])) if back(i['Alpha'])[0] else None, tint=own.get('tint') if isinstance(own.get('color'), str) else None)
         for k, s in (('rough', 'Roughness'), ('metal', 'Metallic')): f, c = back(i[s]); d[k] = [f, c or 'R'] if f else i[s].default_value
         nm = next((l.from_node for l in i['Normal'].links), None); d['normal'] = back(i['Normal'])[0]; d['bump'] = nm.inputs['Strength'].default_value if nm and nm.type == 'NORMAL_MAP' else 1
-        d.update(transmission=i['Transmission Weight'].default_value, coat=i['Coat Weight'].default_value, sheen=i['Sheen Weight'].default_value, two=not m.use_backface_culling, emit=[*i['Emission Color'].default_value][:3] if i['Emission Strength'].default_value and own.get('emit') else None, emit_strength=own.get('emit_strength', 0), glow=m.get('glow'))
+        d.update(transmission=i['Transmission Weight'].default_value, coat=i['Coat Weight'].default_value, sheen=i['Sheen Weight'].default_value, two=not m.use_backface_culling, emit=own['emit'] if isinstance(own.get('emit'), str) else [*i['Emission Color'].default_value][:3] if i['Emission Strength'].default_value and own.get('emit') else None, emit_strength=own.get('emit_strength', 0), glow=m.get('glow'))
         L[m.name] = d
     json.dump(L, open(f'{out}/looks.json', 'w'), indent=1); print('looks', len(L))
 
@@ -141,14 +141,24 @@ def prep(blend, out, size):
     geometry(out); looks(out)
     for o in bpy.data.objects:
         if o.get('bake') == 'none': o.hide_render = True                                       # panes let light through as if they were open
-    info['lamps'] = json.loads(sc['lamps']); info['candles'] = json.loads(sc['candles']); sc['info'] = json.dumps(info); json.dump(info, open(f'{out}/info.json', 'w')); bpy.ops.wm.save_as_mainfile(filepath=f'{out}/bake.blend')
+    info['lamps'] = json.loads(sc['lamps']); info['candles'] = json.loads(sc['candles']); info['steam'] = json.loads(sc.get('steam', '[]')); sc['info'] = json.dumps(info); json.dump(info, open(f'{out}/info.json', 'w')); bpy.ops.wm.save_as_mainfile(filepath=f'{out}/bake.blend')
 
 
 def light(out, which, spp, size, threads):
     import view
     bpy.ops.wm.open_mainfile(filepath=f'{out}/bake.blend'); sc = bpy.context.scene; info = json.loads(sc['info'])
-    if which == 'S': view.lights(fire=0); view.glow(1.8)
-    else: view.lights(fire=1, lamps=0, sky=0, only=int(which[1]))
+    if which == 'S':
+        view.lights(fire=0); view.glow(1.8)
+        for m in bpy.data.materials:                                                           # coals shine with the fire, not with the lamps
+            if m.get('glow'):
+                for n in m.node_tree.nodes:
+                    if n.type == 'BSDF_PRINCIPLED': n.inputs['Emission Strength'].default_value = 0
+    else:
+        view.lights(fire=1, lamps=0, sky=0, only=int(which[1]))
+        for m in bpy.data.materials:
+            if m.use_nodes and not m.get('glow'):
+                for n in m.node_tree.nodes:
+                    if n.type == 'BSDF_PRINCIPLED': n.inputs['Emission Strength'].default_value = 0
     for m in bpy.data.materials:                                                               # smooth shading only: the page adds the relief itself
         if m.use_nodes:
             for n in m.node_tree.nodes:

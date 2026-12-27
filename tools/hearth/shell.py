@@ -105,7 +105,6 @@ def materials():
     M['plaster'] = ph_pbr('painted_plaster_wall', as_='plaster', tint=(.95, .83, .66), bump=.9)
     M['floor'] = ph_pbr('old_wooden_floor_02', as_='floor', tint=(1.05, .86, .72), bump=.8)
     M['stone'] = ph_pbr('rustic_stone_wall', as_='stone', tint=(1., .95, .9), bump=1.1)
-    M['brick'] = ph_pbr('dark_brick_wall', as_='firebrick', res='1k', tint=(.42, .34, .29), bump=1.2)
     M['slab'] = ph_pbr('rock_surface', as_='slab', res='1k', tint=(.78, .74, .72), bump=1.)
     M['beam'] = ph_pbr('rough_wood', as_='beam', tint=(.66, .43, .27), bump=1.1)
     M['boards'] = ph_pbr('weathered_planks', as_='boards', tint=(1.15, .82, .58), bump=1.)
@@ -256,29 +255,9 @@ def hearth(M):
 
 
 def firebox(M):
-    """Splayed brick cheeks, a back that leans forward, a smoke throat: what the fire lights from inside. Seen only through the opening."""
-    b = M['brick']; bm = bmesh.new(); uvl = bm.loops.layers.uv.new('UVMap')
-    y0, y1 = BREAST + .11, BREAST + .56; w0, w1 = OPEN_W / 2 + .012, OPEN_W / 2 - .13; z0, z1 = HEARTH, HEARTH + OPEN_H + .22; lean = .10; T = 1.05
-    def quad(P, U, n=8, m=8):
-        P = [Vector(p) for p in P]; g = [[None] * (m + 1) for _ in range(n + 1)]
-        for i in range(n + 1):
-            for j in range(m + 1):
-                a, c = i / n, j / m; p = (P[0] * (1 - a) + P[1] * a) * (1 - c) + (P[3] * (1 - a) + P[2] * a) * c
-                g[i][j] = (bm.verts.new(p), ((U[0][0] * (1 - a) + U[1][0] * a) * (1 - c) + (U[3][0] * (1 - a) + U[2][0] * a) * c, (U[0][1] * (1 - a) + U[1][1] * a) * (1 - c) + (U[3][1] * (1 - a) + U[2][1] * a) * c))
-        for i in range(n):
-            for j in range(m):
-                k = [g[i][j], g[i + 1][j], g[i + 1][j + 1], g[i][j + 1]]; f = bm.faces.new([x[0] for x in k])
-                for l, x in zip(f.loops, k): l[uvl].uv = (x[1][0] / T, x[1][1] / T)
-    zs = z0 + .32
-    quad([(FX - w0, y0, z0), (FX - w1, y1, z0), (FX - w1, y1, z1), (FX - w0, y0, z1)], [(0, 0), (.47, 0), (.47, z1 - z0), (0, z1 - z0)])
-    quad([(FX + w1, y1, z0), (FX + w0, y0, z0), (FX + w0, y0, z1), (FX + w1, y1, z1)], [(.47 + 2 * w1, 0), (.94 + 2 * w1, 0), (.94 + 2 * w1, z1 - z0), (.47 + 2 * w1, z1 - z0)])
-    quad([(FX - w1, y1, z0), (FX + w1, y1, z0), (FX + w1, y1, zs), (FX - w1, y1, zs)], [(.47, 0), (.47 + 2 * w1, 0), (.47 + 2 * w1, zs - z0), (.47, zs - z0)])
-    quad([(FX - w1, y1, zs), (FX + w1, y1, zs), (FX + w1, y1 - lean, z1), (FX - w1, y1 - lean, z1)], [(.47, zs - z0), (.47 + 2 * w1, zs - z0), (.47 + 2 * w1, z1 - z0), (.47, z1 - z0)])
-    quad([(FX - w0, y0, z1), (FX - w1, y1, z1), (FX + w1, y1, z1), (FX + w0, y0, z1)], [(0, 0), (0, .5), (.7, .5), (.95, 0)])
-    # behind the lintel, so that no light leaks over it
-    quad([(FX + w0, y0, HEARTH + OPEN_H), (FX - w0, y0, HEARTH + OPEN_H), (FX - w0, y0, z1), (FX + w0, y0, z1)], [(0, 0), (.95, 0), (.95, .2), (0, .2)], 8, 2)
-    quad([(FX - w0 - .1, BREAST - .02, z0), (FX + w0 + .1, BREAST - .02, z0), (FX + w1, y1, z0), (FX - w1, y1, z0)], [(0, 0), (1.1, 0), (.95, .55), (.15, .55)])
-    return [add('firebox', bm, b, angle=30)]
+    """What the fire lights from inside: see firebox.py."""
+    import firebox
+    return [firebox.build(FX, BREAST, HEARTH, OPEN_W, OPEN_H)]
 
 
 def window(M, width, height, cols, rows, mat=None):

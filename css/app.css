@@ -424,6 +424,12 @@ dialog.sheet.side { scrollbar-width: thin; scrollbar-color: var(--hair) transpar
   opacity: 0; transform: translate(-50%, .3rem); pointer-events: none; transition: opacity .25s var(--ease), transform .25s var(--ease);
 }
 #zoom-level.show { opacity: 1; transform: translate(-50%, 0); }
+/* a room that is modelled, not photographed, on its way: an ember along the page's lower edge */
+#arriving {
+  position: fixed; left: 0; right: 0; bottom: 0; height: 2px; z-index: 6; pointer-events: none; opacity: 0; transition: opacity 1s var(--ease);
+  background: linear-gradient(90deg, rgba(255, 150, 70, 0), rgba(255, 166, 92, .85)); transform-origin: 0 50%; transform: scaleX(var(--part, 0));
+}
+body.arriving #arriving { opacity: 1; transition: opacity .4s .5s, transform .5s var(--ease); }
 
 /* ---------- side sheets: the look and the room open where the player was, the deck stays in view ---------- */
 dialog.sheet.side {

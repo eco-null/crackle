@@ -54,6 +54,8 @@ export const METALS = {
 // height. at: the middle of the deck's foot; horizon: the camera's eye level; size: the deck's width; yaw: how far
 // it is turned, in degrees; gloss: how much the table mirrors. A photo with a table in front lends its own (grain: what
 // brings its blurred top back into focus round the deck); where there is none, `table` puts one there, its far edge at `edge`.
+// live: a room that is more than a photo: a place, modelled and lit (js/hearth), which takes over from its photo as soon as it has arrived. fov: its
+// lens, where it is not the one all photos were taken with; shaded: its table has the deck's own shade in it already.
 export const ROOMS = [
   { id: 'cream', name: 'Plain', tone: 'light', img: null, seat: { at: [.66, .8], horizon: .4, size: .4, yaw: 16, gloss: .06 }, light: { key: '#fff6ec', sky: '#fff6ee', fill: .9 } },
   { id: 'morning', name: 'Morning', tone: 'light', img: 'room-morning', seat: { at: [.62, .877], horizon: .5, size: .41, yaw: 16, gloss: .3, table: 'pale', edge: .765 }, light: { gobo: 'panes', sun: '#ffe3bd', sunI: 2.4, sunAt: [72, 62, 8], keyAt: [58, 58, 22], keyI: .5, boxI: .7, near: 180, sky: '#fffaf7' } },
@@ -70,6 +72,7 @@ export const ROOMS = [
   { id: 'library', name: 'Library', tone: 'dark', img: 'room-library', seat: { at: [.63, .902], horizon: .55, size: .39, yaw: 16, gloss: .55, grain: 'walnut' }, light: { key: '#ffc184', keyAt: [-60, 44, 6], wide: .14, rim: '#a9d9a4', boxI: .7, rimI: .5, fill: 1.25, sky: '#ffd9c0' } },
   { id: 'listening', name: 'Listening room', tone: 'dark', img: 'room-listening', seat: { at: [.66, .877], horizon: .5, size: .40, yaw: 16, gloss: .4, table: 'walnut', edge: .775 }, light: { key: '#ffbd80', keyAt: [-58, 48, 2], wide: .18, keyI: .92, rimI: .6, sky: '#ffdcb4' } },
   { id: 'bar', name: 'Late bar', tone: 'dark', img: 'room-bar', seat: { at: [.6, .867], horizon: .5, size: .40, yaw: 16, gloss: .45, grain: 'wenge' }, light: { key: '#ffbe80', keyAt: [-55, 66, 14], wide: .14, keyI: .7, boxI: .55, rimI: .9, fill: 1.5 } },
+  { id: 'fireside', name: 'Fireside', tone: 'dark', img: 'room-fireside', live: 'hearth', seat: { at: [.66, .877], horizon: .47, size: .31, yaw: 15, fov: 38, gloss: .3, shaded: true }, light: { flicker: .35, key: '#ffc792', keyAt: [58, 40, -13], wide: .2, near: 90, rim: '#ff9d58', rimI: .8, sky: '#ffe2c4' } },
   { id: 'fireplace', name: 'Fireplace', tone: 'dark', img: 'room-fireplace', seat: { at: [.66, .877], horizon: .5, size: .40, yaw: 16, gloss: .3, table: 'smoked', edge: .775 }, light: { flicker: 1, key: '#ffba82', keyAt: [-60, 38, -4], wide: .2, rimI: .6, sky: '#ffdcb8' } },
   { id: 'city', name: 'City night', tone: 'dark', img: 'room-city', seat: { at: [.62, .877], horizon: .5, size: .41, yaw: 16, gloss: .45, table: 'walnut', edge: .775 }, light: { key: '#ffc48f', keyAt: [-60, 46, 4], wide: .17, rim: '#c3cad6', rimI: .6, sky: '#ffe9d6' } },
   { id: 'neon', name: 'Neon', tone: 'dark', img: 'room-neon', seat: { at: [.63, .877], horizon: .5, size: .41, yaw: 16, gloss: .85, table: 'black', edge: .775 }, light: { key: '#ff92e0', keyAt: [-58, 50, -4], wide: .12, rim: '#78a4ff', keyI: 1.1, rimI: .6, shade: .7 } },

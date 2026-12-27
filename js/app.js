@@ -108,7 +108,9 @@ const tt = (() => {
   }
 })();
 tt.setSpeed(prefs.rpm);
+let album = null;
 tt.onLabel = (color) => {
+  album = color || null;
   document.documentElement.style.setProperty('--album', color || 'transparent');
   body.classList.toggle('glow', !!color && prefs.glow);
   rebake(true);
@@ -317,9 +319,20 @@ function placePhotos(v = tt.view, again = false) {
   // the words' veil: behind the deck up close, in front of deck and table in the room
   const veil = ease(.35, .95);
   // (never quite 0 or 1: the browser would drop the layer, and painting its gradient anew takes a tenth of a second on the way)
+  // (a room drawn on the canvas covers the veil in the back, and lays one of its own; see buildBackdrop)
+  const dim = (1 - veil) * (prefs.focus ? .35 : 1);
+  tt.words = { side: narrowLayout.matches ? 0 : dim, foot: narrowLayout.matches ? .75 * dim : 0, near: 1 - veil, tint: prefs.glow && album };
   $('#veil-back').style.opacity = Math.max(.004, 1 - veil); $('#veil-room i').style.opacity = Math.max(.004, Math.min(.996, veil));
 }
 tt.onView = (v) => placePhotos(v);
+// A room that is a place, not a photo, takes a moment to arrive; its photo stands there until then, and stays if it cannot come.
+tt.onLive = (part) => {
+  const el = $('#room'), on = part != null && part < 1;
+  el.classList.toggle('arriving', on);
+  body.classList.toggle('arriving', on);
+  $('#arriving').style.setProperty('--part', on ? part : part ? 1 : 0);
+  if (part == null) toast('The room stays a picture for now: it could not be loaded.', true);
+};
 // the table's own colour in the photo, where the deck will stand
 const tints = new Map();
 function tableTint(photo, [x, y]) {
@@ -347,9 +360,9 @@ function applyRoom() {
   el.classList.toggle('plain', !room.img);
   body.classList.toggle('tone-light', room.tone === 'light');
   body.classList.toggle('tone-dark', room.tone !== 'light');
-  tt.setRoom({ id: room.id, img: room.img ? asset(room.img) : null, light: room.light, flip: flipped() });
+  tt.setRoom({ id: room.id, img: room.img ? asset(room.img) : null, light: room.light, flip: flipped(), live: room.live });
   document.querySelector('meta[name=theme-color]').content = room.tone === 'light' ? '#efe9df' : '#17130f';
-  document.documentElement.style.setProperty('--blur', `${prefs.blur}px`);
+  document.documentElement.style.setProperty('--blur', `${prefs.blur}px`); tt.softness = prefs.blur * .0025;
   el.classList.toggle('baked', canBake);
   if (room.img) {
     const img = new Image();
@@ -903,6 +916,7 @@ function setFocus(on) {
   if (on && prefs.focusLyrics) setFocusLyrics(false);   // focus starts with the record alone
   syncLyricsBox();
   requestAnimationFrame(() => placeDeck());
+  placePhotos(tt.view, true);
 }
 // focus mode keeps only the record; this button brings back the lyrics alone, on the left
 function setFocusLyrics(on) {
@@ -1075,7 +1089,7 @@ function buildSheets() {
   $('#o-side').addEventListener('change', (e) => setSide(e.target.checked));
   bind('#o-glow', 'glow', () => { body.classList.toggle('glow', prefs.glow && !!tt.albumColor); rebake(true); });
   $('#o-blur').value = prefs.blur;
-  $('#o-blur').addEventListener('input', (e) => { prefs.blur = +e.target.value; save(); document.documentElement.style.setProperty('--blur', `${prefs.blur}px`); rebake(false, 120); });
+  $('#o-blur').addEventListener('input', (e) => { prefs.blur = +e.target.value; save(); document.documentElement.style.setProperty('--blur', `${prefs.blur}px`); tt.softness = prefs.blur * .0025; rebake(false, 120); });
 
   $('#sp-redirect').textContent = spotify.redirectUri;
   $('#sp-client').value = spotify.clientId;
@@ -1233,7 +1247,7 @@ $('#deck').addEventListener('wheel', (e) => {
   tt.setZoom(z); showZoom();
 }, { passive: false });
 $('#deck').addEventListener('dblclick', () => {
-  if (prefs.away && tt.roomZoomTarget > 1.01) { tt.setRoomZoom(1); showZoom(); }
+  if (prefs.away && (Math.abs(tt.roomZoomTarget - 1) > .01 || tt.looking())) { tt.setRoomZoom(1); tt.lookAhead(); showZoom(); }
   else if (prefs.away) setAway(false);
   else if (tt.zoomTarget !== 1) { tt.setZoom(1); showZoom(); }
 });
