@@ -123,6 +123,8 @@ export class Post {
       for (int i = 0; i < 4; i++) { ivec2 q = min(p + ivec2(i & 1, i >> 1), top); z[i] = deep(texelFetch(tDepth, q, 0).r); c[i] = min(texelFetch(t, q, 0).rgb, vec3(40.)); }
       float near = min(min(z.x, z.y), min(z.z, z.w)), far = max(max(z.x, z.y), max(z.z, z.w)), at = ((int(gl_FragCoord.x) + int(gl_FragCoord.y) + int(turn)) & 1) == 0 ? near : far; vec4 s = vec4(0.);
       for (int i = 0; i < 4; i++) { float k = (exp(-abs(z[i] - at) / at * 40.) + 1e-4) / (1. + dot(c[i], vec3(.3, .6, .1))); s += vec4(c[i], 1.) * k; }
+      // along the edge of something nearer a pixel holds some of its light too, and spread out, a candle's would show as a pale smudge beside it: what is behind is taken from one pixel farther out
+      if (at == far && near < far * .93) for (int i = 0; i < 4; i++) { ivec2 q = clamp(p + ivec2(i & 1, i >> 1) * 3 - 1, ivec2(0), top); float d = deep(texelFetch(tDepth, q, 0).r); if (abs(d - at) < at * .05) { vec3 e = min(texelFetch(t, q, 0).rgb, vec3(40.)); s += vec4(e, 1.) * 12. / (1. + dot(e, vec3(.3, .6, .1))); } }
       gl_FragColor = vec4(s.rgb / s.a, at); }`, { ...space, t: v(this.lit.texture), turn: v(0) });
     // how far the soft things close to the eye reach, for each eighth of the picture's pixels
     this.near = quad(`${LENS} uniform sampler2D t; void main() { ivec2 p = ivec2(gl_FragCoord.xy) * 4, end = textureSize(t, 0) - 1; float m = 0.; for (int i = 0; i < 16; i++) { float z = texelFetch(t, min(p + ivec2(i & 3, i >> 2), end), 0).a; if (z < lens.x) m = max(m, blur(z)); } gl_FragColor = vec4(m, 0., 0., 1.); }`, { ...optics, t: v(this.thin.texture) });
