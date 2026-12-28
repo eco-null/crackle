@@ -170,7 +170,7 @@ export class Post {
         // a flame is an orange thing; only where it is dense does it run full and look yellow. Spread thin it is orange again
         c *= reach * reach / float(TAPS) / .577; c.g = mix(c.g, min(c.g, c.r * (.34 + .55 * c.r / (c.r + .8))), smoothstep(1.5, 3., c.r / (c.b + 1e-4)));
         gl_FragColor = c * (1. - textureLod(near, vUv, 0.).a * step(lens.x, a.x / a.y));          // what is soft and closer still veils it
-      }`, { ...optics, t: v(this.airThin.textures[0]), tz: v(this.airThin.textures[1]), thin: v(this.thin.texture), near: v(this.soft.textures[1]), px: V2() }, { TAPS: Math.max(16, Math.round(q.lens * .8)) });
+      }`, { ...optics, t: v(this.airThin.textures[0]), tz: v(this.airThin.textures[1]), thin: v(this.thin.texture), near: v(this.soft.textures[1]), px: V2() }, { TAPS: Math.max(22, Math.round(q.lens * .8)) });
     this.over = quad(`${LENS} uniform sampler2D t, air, airZ, soft, near; uniform vec2 px; uniform float open; varying vec2 vUv;
       void main() {
         vec4 c = textureLod(t, vUv, 0.), a = vec4(0.); vec2 z = vec2(0.);

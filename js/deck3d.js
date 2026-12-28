@@ -3990,6 +3990,7 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
     const about = this.away > .9 && (this.looking > .02 || (joined && Math.abs(this.roomZoom - 1) > .04)), tap = this.away > .9 && this.tapAt;
     if (about || tap) { const at = tap ? tap : null; P.gauge(at ? at.x : .5, at ? at.y : .5, at ? .03 : .08); }
     const seen = P.away > 800 ? L.pane(cam, tap || null) : P.away, to = (about || tap) && seen ? seen : home;           // (a window in the middle of the picture: its frame, not the wood behind the house)
+    if (this.focus && this.homeWas) this.focus *= home / this.homeWas; this.homeWas = home;                    // the eye itself on its way: what is sharp stays sharp
     if (!this.focus || reduceMotion.matches) { if (this.focus && Math.abs(Math.log(to / this.focus)) > .01) this.touch(); this.focus = to; this.pull = 0; }
     else {
       // a spring just short of overshooting, in stops rather than centimetres: near things need a longer turn of the ring
