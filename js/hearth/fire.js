@@ -222,7 +222,7 @@ export const EMBER = `${UNSEEN}
 const CANDLE_VERTEX = `
   precision highp float;
   in vec3 position; in vec4 wick;                                    // where, and its seed
-  uniform mat4 modelMatrix, viewMatrix, projectionMatrix; uniform vec3 cameraPosition; uniform float uTime, uTall; uniform sampler2D uNoise;
+  uniform mat4 modelMatrix, viewMatrix, projectionMatrix; uniform vec3 cameraPosition; uniform float uTime, uTall; uniform vec2 uPart; uniform sampler2D uNoise;            // uPart: only those from here to there, in cm from the eye
   out vec2 vAt; out vec4 vLife;
   void main() {
     vec2 to = ( inverse( modelMatrix ) * vec4( cameraPosition, 1. ) ).xz - wick.xz; to /= max( length( to ), 1e-3 );
@@ -232,6 +232,7 @@ const CANDLE_VERTEX = `
     vLife = vec4( ( a.z - .5 ) * .30 + ( b.w - .5 ) * ( .08 + .34 * gust ), 1. + ( a.w - .5 ) * .16 + ( b.z - .5 ) * ( .05 + .20 * gust ), 1. + ( b.w - .5 ) * ( .06 + .3 * gust ), wick.w );
     vAt = vec2( position.x * 5., position.y * 5. + .5 );
     gl_Position = projectionMatrix * viewMatrix * modelMatrix * vec4( wick.xyz + vec3( to.y * vAt.x, vAt.y, - to.x * vAt.x ) * uTall, 1. );
+    float far = - ( viewMatrix * modelMatrix * vec4( wick.xyz, 1. ) ).z; if ( far < uPart.x || far >= uPart.y ) gl_Position = vec4( 2., 2., 2., 1. );
   }`;
 const CANDLE_FRAGMENT = `
   precision highp float;${SENSOR}
@@ -478,7 +479,7 @@ export class Candles {
     geo.boundingSphere = box.getBoundingSphere(new THREE.Sphere()); geo.boundingSphere.radius += height * 4;
     this.time = 11; this.light = 1;
     this.group = new THREE.Group(); this.group.name = 'candles';
-    this.flames = new THREE.Mesh(geo, glowing(CANDLE_VERTEX, CANDLE_FRAGMENT, { uTime: { value: this.time }, uTall: { value: height }, uNoise: { value: noise() } }));
+    this.flames = new THREE.Mesh(geo, glowing(CANDLE_VERTEX, CANDLE_FRAGMENT, { uTime: { value: this.time }, uTall: { value: height }, uPart: this.part = { value: new THREE.Vector2(0, 1e6) }, uNoise: { value: noise() } }));
     this.flames.renderOrder = 12;
     this.group.add(this.flames);
   }

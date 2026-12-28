@@ -367,6 +367,7 @@ class Accumulator {
 // three tone-maps a material only when it draws to the screen or to a headset's buffer. A target marked as the latter gets
 // finished colours too, which is what lets multisampling smooth bright edges, and needs no more than eight bits
 // a channel to hold them: half the memory traffic of a floating-point buffer, which on a small GPU is a third of the frame.
+const CLEAR = 4;                                       // the layer of what one sees through
 const finished = (rt) => { rt.isXRRenderTarget = true; rt.texture.colorSpace = THREE.LinearSRGBColorSpace; return rt; };
 // Eight bits show bands in dark lacquer unless the rounding is spread: half a level of noise, measured where the
 // buffer's sRGB steps are.
@@ -1776,6 +1777,46 @@ function pressingMap(v, img, ready) {
 }
 
 // ---------- the deck ----------
+// What has moved since the last frame, each thing with where it was: drawn as how far every spot of it has come on the screen. A live room smooths its
+// edges over many frames and would smear a swinging arm across all the places it has been, did it not know this.
+class Movers {
+  constructor() { this.scene = new THREE.Scene(); this.scene.matrixWorldAutoUpdate = false; this.known = new WeakMap(); this.tick = 0; this.a = new THREE.Vector3(); this.b = new THREE.Vector3(); }
+
+  // root: what to look through, skip: the parts of it that need not be looked at, post: the room's camera then and now (Post in lens.js). Returns what is to be drawn, and how much it moves: 0 not to be seen, 1 by half a pixel or more
+  look(root, skip, post, camera) {
+    const tick = ++this.tick, P = camera.projectionMatrix.elements, V = camera.matrixWorldInverse, { a, b } = this; let most = 0;
+    for (const p of [...this.scene.children]) { p.visible = false; if (tick - p.userData.tick > 600) this.scene.remove(p); }
+    const go = (o) => {
+      if (!o.visible || skip.includes(o)) return;
+      if (o.isMesh && !o.material.transparent && o.layers.mask & 1) {
+        let k = this.known.get(o); if (!k) this.known.set(o, k = { was: new THREE.Matrix4(), now: new THREE.Matrix4(), tick: 0, proxy: null });
+        const M = o.matrixWorld, m = M.elements, w = k.was.copy(k.tick === tick - 1 ? k.now : M).elements; k.now.copy(M); k.tick = tick;
+        let same = true; for (let i = 0; i < 16; i++) if (m[i] !== w[i]) { same = false; break; }
+        if (!same) {
+          const g = o.geometry; if (!g.boundingSphere) g.computeBoundingSphere(); const s = g.boundingSphere; let turn = 0; for (let i = 0; i < 12; i += 4) turn = Math.max(turn, Math.hypot(m[i] - w[i], m[i + 1] - w[i + 1], m[i + 2] - w[i + 2]));
+          const far = a.copy(s.center).applyMatrix4(M).distanceTo(b.copy(s.center).applyMatrix4(k.was)) + turn * s.radius, px = far * P[5] * post.h * .5 / Math.max(10, -a.applyMatrix4(V).z);
+          if (px > .02) {
+            if (!k.proxy || k.proxy.geometry !== g) { k.proxy = new THREE.Mesh(g, this.material(post)); k.proxy.frustumCulled = false; k.proxy.matrixAutoUpdate = false; }
+            const p = k.proxy, u = p.material.uniforms; if (p.parent !== this.scene) this.scene.add(p);
+            p.visible = true; p.userData.tick = tick; p.matrixWorld.copy(M); u.to.value.multiplyMatrices(post.now, M); u.from.value.multiplyMatrices(post.was, k.was); most = Math.max(most, px);
+          }
+        }
+      }
+      for (const c of o.children) go(c);
+    };
+    go(root); return most > .02 ? { scene: this.scene, stir: smooth(Math.max(0, Math.min(1, (most - .05) / .45))) } : null;
+  }
+
+  material(post) {
+    return new THREE.ShaderMaterial({
+      uniforms: { ...post.space, to: { value: new THREE.Matrix4() }, from: { value: new THREE.Matrix4() } }, depthTest: false, depthWrite: false, toneMapped: false,
+      vertexShader: 'uniform mat4 to, from; varying vec4 a, b; void main() { a = to * vec4(position, 1.); b = from * vec4(position, 1.); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }',
+      fragmentShader: `uniform sampler2D tDepth; uniform vec2 range; varying vec4 a, b;
+        void main() { float d = texelFetch(tDepth, ivec2(gl_FragCoord.xy), 0).r; if (1. / gl_FragCoord.w > range.x * range.y / (range.y - d * (range.y - range.x)) * 1.002 + .06) discard; gl_FragColor = vec4((b.xy / b.w - a.xy / a.w) * .5, 1., 1.); }`,
+    });
+  }
+}
+
 export class Turntable {
   constructor(canvas, { onStartStop, onSpeed, onSeek, onReady } = {}) {
     this.canvas = canvas;
@@ -1851,6 +1892,7 @@ export class Turntable {
     // occlusion and encodes to sRGB; then still-frame accumulation and sharpening, each only when it has something to do.
     this.sceneRT = finished(new THREE.WebGLRenderTarget(1, 1, { samples: this.T.msaa }));
     this.sceneRT.texture.internalFormat = 'SRGB8_ALPHA8';
+    this.clearRT = finished(new THREE.WebGLRenderTarget(1, 1, { samples: this.T.msaa })); this.clearRT.texture.internalFormat = 'SRGB8_ALPHA8'; this.camera.layers.enable(CLEAR);
     this.postRT = new THREE.WebGLRenderTarget(1, 1, { depthBuffer: false });
     this.ao = new GTAOPass(this.scene, this.camera, 1, 1);
     // (thickness: how far in front a thing may be and still shade a point. Beyond it, an arm floating over the record would draw a halo round its outline)
@@ -2190,7 +2232,7 @@ export class Turntable {
   applyQuality() {
     const name = this.quality === 'auto' ? this.tierAuto : this.quality, T = TIERS[name];
     this.tier = name; this.T = T; this.live?.setQuality(name);
-    if (this.sceneRT.samples !== T.msaa) { this.sceneRT.samples = T.msaa; this.sceneRT.dispose(); }
+    for (const t of [this.sceneRT, this.clearRT]) if (t.samples !== T.msaa) { t.samples = T.msaa; t.dispose(); }
     this.ao.enabled = T.ao;
     for (const p of [this.aoShot, ...this.mirrors, this.tableMirror]) p.forget();
     for (const [light, size] of [[this.key, T.key], [this.lampLight, T.lamp], [this.sun, T.sun]]) {
@@ -3261,6 +3303,27 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
       clearcoat: 1, clearcoatRoughness: .01, specularIntensity: 1, ior: 1.49, envMapIntensity: 1.3,
     });
     const outerMat = acrylic(THREE.FrontSide, .2), innerMat = acrylic(THREE.BackSide, .14);
+    // In a live room the hood is drawn by itself (see clear()), and has to know what stands before it
+    this.behind = { tBehind: { value: null }, uBehind: { value: new THREE.Vector3() }, uGlass: { value: 0 } };
+    for (const m of [outerMat, innerMat]) m.onBeforeCompile = (sh) => {
+      Object.assign(sh.uniforms, SKY, SOFT, this.behind);
+      sh.fragmentShader = sh.fragmentShader.replace('void main() {', `uniform sampler2D tBehind; uniform vec3 uBehind; uniform float uGlass;
+        float seen() { if (uBehind.z < .5) return 1.; float d = texelFetch(tBehind, ivec2(gl_FragCoord.xy), 0).r; return smoothstep(-.35, -.05, uBehind.x * uBehind.y / (uBehind.y - d * (uBehind.y - uBehind.x)) - 1. / gl_FragCoord.w); }
+        void main() {`)
+        // In a live room there is a fire and a window to be mirrored, and what a pane mirrors is as bright as it is however clear the pane: it is laid over what lies behind,
+        // not thinned out with the smoke in the acrylic. And one looks through more of that smoke the flatter one looks through the wall, which draws its corners
+        .replace('#include <lights_physical_fragment>', `#include <lights_physical_fragment>
+        if (uGlass > 0.) { float round = min(.4, geometryRoughness * 2.5); material.roughness += round; material.clearcoatRoughness += round; }      // no wider than a pixel, the glint along a corner would break into dots`)
+        .replace('#include <opaque_fragment>', `
+        if (uGlass > 0.) {
+          float smoke = 1. - pow(1. - min(diffuseColor.a, .95), 1. / max(abs(dot(normal, geometryViewDir)), .14));
+          vec3 whole = max(outgoingLight - totalDiffuse, 0.) * min(1., diffuseColor.a / uSmoke) + totalDiffuse * smoke;
+          float a = clamp(max(smoke, max(whole.r, max(whole.g, whole.b))), .001, 1.);
+          outgoingLight = mix(outgoingLight, whole / a, uGlass); diffuseColor.a = mix(diffuseColor.a, a, uGlass);
+        }
+        #include <opaque_fragment>`)
+        .replace('#include <dithering_fragment>', '#include <dithering_fragment>\n gl_FragColor.a *= seen();').replace(/uSmoke/g, m === outerMat ? '.2' : '.14');
+    };
     const lid = new THREE.Group();
     lid.position.set(0, TOP + .02, -PL.d / 2 - .15);
     this.deck.add(lid);
@@ -3268,7 +3331,7 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
     o.position.set(0, H / 2, D / 2); o.renderOrder = 6;
     const inner = new THREE.Mesh(open(new RoundedBoxGeometry(W - 2 * t, H - t, D - 2 * t, 6, .7)), innerMat);
     inner.position.set(0, (H - t) / 2, D / 2); inner.renderOrder = 5;
-    lid.add(inner, o);
+    lid.add(inner, o); for (const m of [inner, o]) m.layers.set(CLEAR);
     // hinges: low brackets on the back edge with a steel pin, and their leaves on the hood's back wall
     for (const x of [-14, 14]) {
       const bracket = new THREE.Mesh(new RoundedBoxGeometry(3, .42, 1.15, 3, .12), this.darkSatin);
@@ -3699,7 +3762,7 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
     const pr = this.renderer.getPixelRatio();
     this.size = { w, h };
     const pw = Math.round(w * pr), ph = Math.round(h * pr);
-    for (const t of [this.sceneRT, this.postRT, this.accum, this.ao]) t.setSize(pw, ph);
+    for (const t of [this.sceneRT, this.clearRT, this.postRT, this.accum, this.ao]) t.setSize(pw, ph);
     for (const q of [this.sharpen, this.output]) q.material.uniforms.texel.value.set(1 / pw, 1 / ph);
     for (const m of [...this.mirrors, this.tableMirror]) m.setSize(pw, ph);
   }
@@ -3948,11 +4011,11 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
       if (joined) {
         const t = this.tableMirror, seen = L.deckSeen, ground = this.ground.visible; seen.uDeck.value = t.rt.texture; seen.uDeckTo.value.copy(t.to); seen.uDeckOn.value = t.state ? 1 : 0;
         L.post.aim(cam); this.ground.visible = false;
-        r.setRenderTarget(this.sceneRT); r.render(this.scene, cam); this.shadowed = this.shadowEpoch;
+        cam.layers.disable(CLEAR); r.setRenderTarget(this.sceneRT); r.render(this.scene, cam); cam.layers.enable(CLEAR); this.shadowed = this.shadowEpoch;
         if (ao) { this.stand.visible = true; this.ao.render(r); this.stand.visible = false; this.stats.ao++; }
         this.ground.visible = ground;
         const M = cam.matrixWorldInverse, c = this.discAt ||= new THREE.Vector3(), up = this.discUp ||= new THREE.Vector3(); c.set(C.x, REC_TOP, C.z).applyMatrix4(M); up.set(0, 1, 0).transformDirection(M);
-        L.render(cam, lens, { color: this.sceneRT.texture, depth: this.sceneRT.depthTexture, shade: this.ao.pdRenderTarget.texture, shadeTo: this.aoShot.to, brighter: this.brighter, spin: Math.min(1, this.platterVel / 60), disc: [c.x, c.y, c.z, 15], axis: [up.x, up.y, up.z] });
+        L.render(cam, lens, { color: this.sceneRT.texture, depth: this.sceneRT.depthTexture, shade: this.ao.pdRenderTarget.texture, shadeTo: this.aoShot.to, brighter: this.brighter, turned: this.turned(), movers: (post) => this.movers(post), clear: (post) => this.clear(post), soft: this.haze, spin: Math.min(1, this.platterVel / 60), disc: [c.x, c.y, c.z, 15], axis: [up.x, up.y, up.z] });
         u.tRoom.value = L.post.picture; u.tBloom.value = L.post.bloom; u.tDeck.value = this.sceneRT.texture;
         this.sharpen.material.uniforms.amount.value = this.sharpenAmount;
         r.setRenderTarget(target); this.finish.render(r);
@@ -3979,6 +4042,22 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
     r.setRenderTarget(target); this.output.render(r);
     this.picture0 = still ? acc.add(r, this.postRT.texture) : sharp ? this.postRT.texture : null;
     if (this.picture0) this.present(); else this.airlight();
+  }
+
+  // What moved on the deck since the last frame, for the film of a live room. The platter and the record are round and turn where they stand: only their print moves, and
+  // that the film works out by itself (turned), unless the record is being changed or the platter turns so slowly that its dots can be told apart.
+  movers(post) {
+    const skip = []; if (!this.recordSwap) skip.push(this.recordGroup); if (!(this.platterVel > .5 && this.platterVel < 90)) skip.push(this.platterGroup);
+    return (this.motion ||= new Movers()).look(this.deck, skip, post, this.camera);
+  }
+  turned() { const a = this.recordGroup.rotation.y, d = this.turnedWas === undefined || this.recordSwap ? 0 : this.turnedWas - a; this.turnedWas = a; return Math.atan2(Math.sin(d), Math.cos(d)); }
+  // The hood by itself, or nothing when it is open or gone.
+  clear(post) {
+    if (!this.lid.visible) return null;
+    const r = this.renderer, cam = this.camera, mask = cam.layers.mask, tone = r.toneMapping, B = this.behind; r.toneMapping = THREE.NeutralToneMapping; cam.layers.set(CLEAR);
+    B.tBehind.value = post.solid.depthTexture; B.uBehind.value.set(cam.near, cam.far, 1); r.setRenderTarget(this.clearRT); r.clear(); r.render(this.scene, cam);
+    B.tBehind.value = null; B.uBehind.value.z = 0; cam.layers.mask = mask; r.toneMapping = tone;
+    return { texture: this.clearRT.texture, at: -(this.lidAt ||= new THREE.Vector3()).set(0, 4, PL.d / 2).applyMatrix4(this.lid.matrixWorld).applyMatrix4(cam.matrixWorldInverse).z };
   }
 
   // The room's camera has a real lens: an opening of so many centimetres, and everything else follows from where it is focused and how long it is. It is focused on the deck
@@ -4227,7 +4306,7 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
     const fade = 1 - smooth(Math.max(0, (this.lidOpen - .55) / .45));
     this.lidMats[0].opacity = .2 * fade; this.lidMats[1].opacity = .14 * fade;
     for (const leaf of this.lidLeaves) leaf.visible = fade > .02;
-    this.lid.visible = fade > .002;
+    this.lid.visible = fade > .002; this.behind.uGlass.value = this.live ? smooth(this.liveIn) : 0;
 
     // camera motion: pointer parallax and a very slow drift (also keeps OLED pixels moving)
     const still = calm || this.followPointer === false || this.dragArm;

@@ -21,6 +21,7 @@ const PROBE = new THREE.Vector3(-1.7, 1.25, -1.1), DESK = new THREE.Vector3(-.1,
 const LO = new THREE.Vector3(-5, 0, -4.2), HI = new THREE.Vector3(2, 2.9, 2.4);
 // how much of the fire's own light the things in and around it show (see FRAG): from where on it is held back, and how firmly
 const HOLD = { firebox: [.002, .45], 'fire-embers': [.002, .45], 'fire-logs': [.003, .45], 'wrought-iron': [.5, .62], iron: [.10, .62], hearthstone: [.08, .5], slab: [.12, .5], beam: [2.5, .62] };
+const CLOSE = 220;                                            // cm: what floats nearer than this is on the console
 const FLAME = .32;                                            // height of the fire's middle over the grate
 
 // ---------- the material ----------
@@ -486,8 +487,11 @@ export class HearthRoom {
     const r = this.renderer, was = r.getRenderTarget(), tone = r.toneMapping, shadows = r.shadowMap.autoUpdate; r.shadowMap.autoUpdate = false; r.toneMapping = THREE.NoToneMapping;
     if (this.mirror) this.polish(camera);
     this.reflected(camera);
-    const air = this.air, sets = [[this.solid, air.back], [air.glass], [this.fire.group, this.candles.group, air.floats]], show = (n) => { sets.forEach((set, i) => { for (const g of set) g.visible = i === n; }); r.render(this.scene, camera); };
-    this.post.run(camera, lens, { solid: () => show(0), still: () => show(1), air: () => show(2), guest }); for (const g of sets.flat()) g.visible = true;
+    const air = this.air, part = this.candles.part.value, sets = [[this.solid, air.back], [air.glass], [this.fire.group, this.candles.group, air.floats], [this.candles.group, air.floats]], show = (n) => { for (const g of sets.flat()) g.visible = sets[n].includes(g); r.render(this.scene, camera); };
+    // what floats close by, the mug's steam and the candle beside it, apart from what does so across the room: on the screen one lies over the other, and the lens needs to know which is which
+    const close = air.steam.map((s) => s.getWorldPosition(this.spot ||= new THREE.Vector3()).distanceTo(camera.position) < CLOSE), any = close.some(Boolean), only = (near) => { part.set(near || !any ? 0 : CLOSE, near ? CLOSE : 1e6); air.steam.forEach((s, i) => { s.visible = close[i] === near; }); for (const s of air.snow) s.visible = !near; };
+    this.post.run(camera, lens, { solid: () => show(0), still: () => show(1), air: () => { only(false); show(2); }, close: any && (() => { only(true); show(3); }), guest });
+    for (const g of [...sets.flat(), ...air.steam, ...air.snow]) g.visible = true; part.set(0, 1e6);
     r.toneMapping = tone; r.shadowMap.autoUpdate = shadows; r.setClearColor(0x000000, 0); r.setRenderTarget(was);
   }
 }
