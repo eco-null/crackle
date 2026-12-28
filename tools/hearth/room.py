@@ -82,10 +82,12 @@ def optional(module, call):
 
 def split_shade(o, z0, bulb, watts, tone=(1., .60, .30), glow=1.):
     """Cuts the lampshade off a scanned lamp and lets it glow from the bulb inside: per vertex, stored in the attribute 'glow' (radiosity over albedo)."""
-    bm = bmesh.new(); bm.from_mesh(o.data); up = [f for f in bm.faces if f.calc_center_median().z > z0]
+    bm = bmesh.new(); bm.from_mesh(o.data); out = lambda v: math.hypot(v.co.x - bulb[0], v.co.y - bulb[1]) > .09
+    hem = min((v.co.z for f in bm.faces if f.calc_center_median().z > z0 for v in f.verts if out(v)), default=z0)              # every face down to its hem, or the edge is a saw
+    of_shade = lambda f: f.calc_center_median().z > z0 or all(out(v) and v.co.z > hem - .001 for v in f.verts); up = [f for f in bm.faces if of_shade(f)]
     me = o.data.copy(); s = bpy.data.objects.new(o.name + '.shade', me); bpy.context.scene.collection.objects.link(s)
     b2 = bm.copy(); bmesh.ops.delete(bm, geom=up, context='FACES'); bm.to_mesh(o.data); bm.free()
-    b2.faces.ensure_lookup_table(); bmesh.ops.delete(b2, geom=[f for f in b2.faces if f.calc_center_median().z <= z0], context='FACES')
+    b2.faces.ensure_lookup_table(); bmesh.ops.delete(b2, geom=[f for f in b2.faces if not of_shade(f)], context='FACES')
     bmesh.ops.subdivide_edges(b2, edges=[e for e in b2.edges if e.calc_length() > .05], cuts=3, use_grid_fill=True); b2.to_mesh(me); b2.free()
     B = Vector(bulb); a = me.attributes.new('glow', 'FLOAT_COLOR', 'POINT')
     c = [v.co for v in me.vertices]; mid = Vector((B.x, B.y, 0))

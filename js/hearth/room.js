@@ -14,7 +14,7 @@ import { Air } from './air.js';
 import { Post } from './lens.js';
 
 export const TABLE = .74;                                     // the console the deck stands on
-const HERE = new URL('../../assets/hearth/', import.meta.url).href, VERSION = '0d1dde02';      // written by tools/hearth/pack.py: a new room, a new address
+const HERE = new URL('../../assets/hearth/', import.meta.url).href, VERSION = 'd7d3a344';      // written by tools/hearth/pack.py: a new room, a new address
 const GRATE = new THREE.Vector3(-2.4, .36, -3.955);           // middle of the firebox floor
 const PROBE = new THREE.Vector3(-1.7, 1.25, -1.1), DESK = new THREE.Vector3(-.1, .98, .02);            // where the reflections are taken: the room's, and the console's for what stands on it
 const LO = new THREE.Vector3(-5, 0, -4.2), HI = new THREE.Vector3(2, 2.9, 2.4);
