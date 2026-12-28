@@ -1077,11 +1077,12 @@ function buildSheets() {
   }
   for (const r of ROOMS) {
     const b = document.createElement('button');
-    b.className = `room-card${r.img ? '' : ' plain'}`; b.dataset.id = r.id; b.setAttribute('role', 'radio');
+    b.className = `room-card${r.img ? '' : ' plain'}${r.live ? ' live' : ''}`; b.dataset.id = r.id; b.setAttribute('role', 'radio');
     if (r.img) b.style.backgroundImage = `url("${asset(`${r.img}-thumb`)}")`;
     const s = document.createElement('span'); s.textContent = r.name; b.append(s);
     b.addEventListener('click', () => { prefs.room = r.id; save(); applyRoom(); });
-    $('#rooms').append(b);
+    // the room that is a place, not a photo, has a card of its own above the photos
+    if (r.live) { const t = document.createElement('small'); t.textContent = '3D'; b.append(t); $('#rooms').prepend(b); } else $('#rooms').append(b);
   }
   const bind = (id, key, after) => {
     const el = $(id);

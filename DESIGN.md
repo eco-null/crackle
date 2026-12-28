@@ -52,6 +52,7 @@ Warm and quiet: cream paper and warm ink (or the same roles inverted for dark ro
 - With the controls on the right the photo, its light and the deck's turn are mirrored, because every photo keeps its furniture on the left and the wall free for the deck.
 
 ## The fireside room
+- It is an extra, beside the photo rooms and in place of none of them: Fireplace, the photo, stays as it is. It has a wide card of its own above the photos in the sheet, marked 3D, and comes last when R goes through the rooms.
 - `live` in `ROOMS` names a room that is modelled (`js/hearth`), not photographed. Its photo (`img`, taken by the app itself from the seat, without the deck and with the camera's idle sway held at nought) stands in until it has arrived, and stays where it cannot come (data saver, an error). Everything a photo room can do must still work with that picture.
 - The fire is what the room is for: nothing tall may stand between the seat's eye and the grate (`library()` in `tools/hearth/room.py`), and it never rests; only reduced motion stills it.
 - `Turntable.buildBackdrop()` lays the finished room under the deck with its depth. The room has its own exposure and white balance there, so the deck's tone curve stays one for all rooms. The deck lights itself from a picture of the room taken where it stands (`HearthRoom.around()`).

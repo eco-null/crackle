@@ -39,7 +39,7 @@ Each room photo also lights the deck. The photo becomes the reflection environme
 - 3 control layouts: classic (speed buttons in a front row), studio (speeds and a long pitch fader under the right hand, a big volume dial behind the platter) and minimal (a round start button, a rotary speed selector and one large dial).
 - 4 hardware finishes, set separately from the body: silver, black, brass, gunmetal.
 - 9 pressings: black, smoke, oxblood, amber, cream, marble, splatter, cover-coloured, picture disc.
-- 19 rooms: plain, morning, japandi, sunroom, coast, snow cabin, loft, concrete, seventies, desert, rain, reading nook, library, listening room, late bar, fireside, fireplace, city night, neon.
+- 18 rooms: plain, morning, japandi, sunroom, coast, snow cabin, loft, concrete, seventies, desert, rain, reading nook, library, listening room, late bar, fireplace, city night, neon. And one in 3D, fireside, with a card of its own.
 
 Settings open beside the deck, not over it, so you see every change as you make it. The controls can stand on the left or the right; the room turns round with them.
 
