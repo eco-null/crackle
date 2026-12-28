@@ -214,6 +214,11 @@ def chimney(M):
         x, y = (v.co.x - FX) / (OPEN_W / 2), v.co.y * 31; v.co.z += mason.CAMBER * max(0., 1 - x * x) + .0007 * noise.noise(Vector((x * 9, y * .3, 2))); v.co.y += .0013 * noise.noise(Vector((x * 7, 1, 5 + round(y / 1.8))))
     out.append(bar)
     mantel = block('mantel', (2.36, .30, .19), (FX, BREAST - .115, 1.40), M['beam'], bevel=.014, uv=1.5, turn='yz', rough=.016, seed=5, sub=.05, seg=3, skip=()); out.append(mantel)
+    mantel.data.materials.append(hearthside.endgrain()); uv = mantel.data.uv_layers.active.data          # sawn off at both ends
+    for p in mantel.data.polygons:
+        if abs(p.normal.x) < .75: continue
+        p.material_index = 1
+        for i in p.loop_indices: v = mantel.data.vertices[mantel.data.loops[i].vertex_index].co; uv[i].uv = ((v.y - BREAST + .115) / .32 + .5, (v.z - 1.40) / .21 + .5)
     for k, dx in enumerate((-.78, .78)): out.append(corbel(M, FX + dx, 1.311, k))
     return out
 

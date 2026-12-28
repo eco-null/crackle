@@ -75,6 +75,28 @@ def normal_map(H, px, wrap=(True, True)):
     return n * .5 + .5
 
 
+def endgrain(size=(.32, .21)):
+    """What one sees where an old oak beam is sawn off: rings round a heart that sits off the middle, rays, and the cracks it got in drying. A picture of size (across, up) metres."""
+    def draw():
+        W = 1024; H = round(W * size[1] / size[0]); px = size[0] / W; y, x = np.mgrid[:H, :W] * px; cx, cy = .43 * size[0], .38 * size[1]
+        wob = noise(H, W, 260, 260, 1, 2) * .0035 + noise(H, W, 40, 40, 2) * .0004; dx, dy = x - cx, y - cy; a = np.arctan2(dy, dx); r = np.hypot(dx, dy * 1.08) + wob * smooth(0, .03, np.hypot(dx, dy))
+        # a good year is five millimetres, a dry one two; each ends in a dark line
+        rng = np.random.default_rng(7); ends = np.cumsum(rng.uniform(.0019, .0052, 120)); k = np.clip(np.searchsorted(ends, r.ravel()).reshape(r.shape), 0, 119); start = np.concatenate([[0], ends])[k]; t = np.clip((r - start) / (ends[k] - start), 0, 1)
+        late = smooth(.45, .95, t) * (1 - smooth(.97, 1, t)); tone = rng.normal(0, 1, 120)[k]
+        rays = np.interp((a + np.pi) / (2 * np.pi) * 2400 % 2400, np.arange(2401), np.random.default_rng(3).standard_normal(2401)) * smooth(.012, .05, r)
+        pores = smooth(1.1, 2.2, noise(H, W, 2.2, 2.2, 4)) * (1 - late); crack = np.zeros((H, W))
+        for way, from_, to, wide, seed in ((1.42, .002, .2, .0027, 11), (3.6, .010, .085, .0011, 12), (5.35, .006, .06, .0009, 13), (.35, .03, .13, .0010, 14), (2.5, .035, .12, .0008, 15), (4.5, .02, .07, .0006, 16)):
+            bend = np.interp(r, np.linspace(0, .25, 90), ndi.gaussian_filter1d(np.cumsum(np.random.default_rng(seed).normal(0, .016, 90)), 1.2)) + noise(H, W, 9, 9, seed) * .0002 / (r + .01); off = np.angle(np.exp(1j * (a - way - bend))) * r; w = wide * np.clip((r - from_) / .03, 0, 1) ** .7 * np.clip((to - r) / .03, 0, 1) ** .6
+            crack = np.maximum(crack, (1 - smooth(.35, 1., np.abs(off) / (w + 1e-6))) * (np.abs(off) < .02) * (w > 0))
+        edge = np.minimum.reduce([x, size[0] - x, y, size[1] - y]); worn = smooth(.0, .022, edge + noise(H, W, 60, 60, 5) * .004); damp = noise(H, W, 180, 180, 6, 3)
+        c = np.array([.118, .066, .034])[None, None] * (1 - .42 * late + .07 * tone + .035 * rays - .35 * pores + .10 * damp)[..., None] * (.62 + .38 * worn)[..., None]; c = c * (1 - .93 * crack)[..., None]
+        saw = np.sin((x * .35 + y + noise(H, W, 300, 300, 8) * .002) / .0031 * np.pi) * smooth(-.5, 1., noise(H, W, 200, 200, 9))
+        deep = -.0022 * crack - .00016 * (1 - late) + .00007 * saw - .00012 * pores + .00003 * rays
+        save('endgrain.png', c, True); save('endgrain_n.png', normal_map(deep, px, (False, False))); save('endgrain_r.png', np.clip(.82 + .08 * pores - .07 * late + .03 * damp, 0, 1))
+    c, n, r = made(('endgrain.png', 'endgrain_n.png', 'endgrain_r.png'), draw)
+    return pbr('beam_end', color=c, normal=n, rough=r)
+
+
 def sample(a, y, x, wrap=True):
     """Bilinear look-up of a at pixel coordinates."""
     if a.ndim == 3: return np.stack([sample(a[..., i], y, x, wrap) for i in range(a.shape[2])], -1)

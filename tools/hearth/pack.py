@@ -31,7 +31,7 @@ def put(b):
 
 
 # ---------- pictures ----------
-SIZE = {'floor': 2048, 'stone': 2048, 'plaster': 2048, 'beam': 1024, 'boards': 1024, 'trim': 1024, 'slab': 2048, 'hearthstone': 2048, 'firebox': 2048, 'fire_logs': 2048, 'fire_embers': 2048, 'fire_grate': 1024, 'iron': 512, 'brass': 512, 'B0714QGC72': 2048, 'B071W5V75T': 1024, 'B0735VV7XT': 2048, 'B07HSG8DPR': 1024,
+SIZE = {'floor': 2048, 'stone': 2048, 'plaster': 2048, 'beam': 1024, 'beam_end': 1024, 'boards': 1024, 'trim': 1024, 'slab': 2048, 'hearthstone': 2048, 'firebox': 2048, 'fire_logs': 2048, 'fire_embers': 2048, 'fire_grate': 1024, 'iron': 512, 'brass': 512, 'B0714QGC72': 2048, 'B071W5V75T': 1024, 'B0735VV7XT': 2048, 'B07HSG8DPR': 1024,
         'library_top': 2048, 'library_books': 2048, 'library_records': 2048, 'library_walnut': 2048, 'library_parts': 2048, 'library_shelves': 1024, 'library_metal': 1024, 'library_dial': 1024,          # near the seat, and full of print
         # small things that stand near or are looked at closely
         **{k: 1024 for k in ('AJNGLEHDEBCAAAAAFMBAAAAAAAAAIMDIEPPB', 'AGBBEIKPBOBAAAAAFMBAAAAAAAAAADPLIDGI', 'B07HSGP5PS', 'B07B8NZQ68', 'B07B8PXTSY', 'B07DT153M1', 'B075X1T4ZS', 'antique_ceramic_vase_01', 'potted_plant_04', 'potted_plant_02_pot', 'Ottoman_01', 'ornate_mirror_01', 'Ukulele_01', 'wicker_basket_02', 'chess_set_board', 'potted_plant_01_leaves', 'potted_plant_01_pot', 'fancy_picture_frame_02_canvas', 'hanging_picture_frame_02', 'hanging_picture_frame_03', 'fancy_picture_frame_01', 'wrought_iron', 'tea_set_01', 'dry_branches_medium_01', 'fleece', 'brass_goblets_01', 'marble_bust_01', 'pachira_aquatica_01_leaves', 'mantel_clock_01', 'wooden_lantern_01', 'camera_01', 'Camera_01_body', 'round_spectacles', 'wool_tartan', 'willow')}}
