@@ -239,7 +239,7 @@ def coverage(out, name, W, Hh):
 
 def clean(out, passes=('S', 'F0', 'F1', 'F2', 'SX', 'SY', 'SZ', 'FX', 'FY', 'FZ')):
     """Sparks shared out (settle.py), then the grain taken off."""
-    import pyoidn, settle
+    import pyoidn, settle, shell
     for name in 'AB':
         g = np.load(f'{out}/geo_{name}.npz'); lm = np.load(f'{out}/lm_{name}.npy'); known = {}
         for w in passes:
@@ -247,7 +247,9 @@ def clean(out, passes=('S', 'F0', 'F1', 'F2', 'SX', 'SY', 'SZ', 'FX', 'FY', 'FZ'
             if not os.path.exists(f): continue
             v = np.load(f).astype(np.float32); Hh, W = v.shape[:2]
             if (W, Hh) not in known: known[W, Hh] = settle.places(lm, g['co'], g['nr'], W, Hh)
-            ok, at, nr = known[W, Hh]; c, over = settle.settle(np.nan_to_num(v[..., :3]) * ok[..., None], ok, at, nr); thin = settle.narrow(ok); c[thin] = settle.even(c, ok, at, nr)[thin]; c = np.minimum(fill(c, ok), 60)
+            ok, at, nr = known[W, Hh]; side = np.abs(at[:, 0] - shell.FX); under = (at[:, 1] > shell.BREAST - .012) & (at[:, 1] < shell.BREAST + .11) & (np.abs(at[:, 2] - shell.HEARTH) < .03) & (side > .5) & (side < 1.36)
+            if under.any(): v[tuple(i[under] for i in np.nonzero(ok))] = 0; ok = ok.copy(); ok[ok] = ~under; at, nr = at[~under], nr[~under]          # the hearth runs on under the chimney, and there the evening shines on it: what is seen of it has no part in that
+            c, over = settle.settle(np.nan_to_num(v[..., :3]) * ok[..., None], ok, at, nr); thin = settle.narrow(ok); c[thin] = settle.even(c, ok, at, nr)[thin]; c = np.minimum(fill(c, ok), 60)
             c = pyoidn.denoise(np.ascontiguousarray(c), hdr=True, filter_type='RTLightmap'); np.save(f'{out}/{w}_{name}_clean.npy', fill(np.maximum(c, 0), ok).astype(np.float16)); print('clean', w, name, W, Hh, 'sparks', round(over, 3), 'mean', round(float(v[ok][:, 1].mean()), 4), round(float(c[ok][:, 1].mean()), 4), flush=True)
 
 
