@@ -2085,11 +2085,11 @@ export class Turntable {
     const look = `uniform sampler2D tRoom, tBloom; uniform float uShow, uSide, uExposure; uniform vec3 uVeil; uniform vec4 uTint; varying vec2 vUv; ${CURVE}
         vec4 look(float deck) {
           vec2 px = 1. / vec2(textureSize(tRoom, 0)); vec3 here = texture2D(tRoom, vUv).rgb, by = texture2D(tRoom, vUv + vec2(px.x, 0.)).rgb + texture2D(tRoom, vUv - vec2(px.x, 0.)).rgb + texture2D(tRoom, vUv + vec2(0., px.y)).rgb + texture2D(tRoom, vUv - vec2(0., px.y)).rgb;
-          here = here * clamp(1. + .32 * (1. - by * .25 / max(here, vec3(1e-4))), .7, 1.35);               // what the smoothing took from the grain of the wood
-          vec3 c = mix(here, texture2D(tBloom, vUv).rgb, .055) * uExposure;
+          here = here * clamp(1. + mix(.32, .6, deck) * (1. - by * .25 / max(here, vec3(1e-4))), .7, 1.35);               // what the smoothing took from the grain of the wood
+          vec3 c = mix(here, texture2D(tBloom, vUv).rgb, mix(.055, .014, deck)) * uExposure;               // (black lacquer and dark wood keep their depth: the deck is what one looks at)
           // balanced for a room lit by lamps and fire, as a camera is: not all the way, it is still evening
           c *= vec3(.95, 1., 1.17); c = mix(vec3(dot(c, vec3(.2126, .7152, .0722))), c, .95);
-          vec2 q = vUv - .5; c *= 1. - .25 * clamp((dot(q, q) * 2. - .2) / .8, 0., 1.);
+          vec2 q = vUv - .5; c *= 1. - .25 * (1. - deck) * clamp((dot(q, q) * 2. - .2) / .8, 0., 1.);
           c = film(max(c, vec3(0.)));
           // the veil the words lie on up close, which for a photo lies behind the canvas (see .room-veil)
           float x = uSide > 0. ? vUv.x : 1. - vUv.x, v = x < .36 ? mix(.72, .40, x / .36) : x < .7 ? mix(.40, .08, (x - .36) / .34) : mix(.08, 0., (x - .7) / .3);
@@ -2453,8 +2453,11 @@ export class Turntable {
       || Math.abs(t.keyI - r.keyI) + Math.abs(t.boxI - r.boxI) + Math.abs(t.sunI - r.sunI) + Math.abs(t.env - r.env) > .004;
     // fire never burns steady: three slow, incommensurate waves, a few percent deep
     const ts = performance.now() / 1000;
-    const fl = this.live && this.liveIn ? 1 + (this.live.level * this.live.flicker - 1) * r.flicker : 1 + r.flicker * (.05 * Math.sin(ts * 7.3) + .035 * Math.sin(ts * 12.9 + 1.7) + .03 * Math.sin(ts * 2.3 + .4));
-    this.glow = fl;
+    // Beside a real one the deck brightens and dims with its flames, each light as far as it is theirs. Measured in the room where the deck stands: of what comes from the hearth's side
+    // three quarters are the fire's, from above two fifths, from the lamp's side a tenth.
+    const real = this.live && this.liveIn, beat = r.flicker * (real ? this.live.level * this.live.flicker - 1 : .05 * Math.sin(ts * 7.3) + .035 * Math.sin(ts * 12.9 + 1.7) + .03 * Math.sin(ts * 2.3 + .4));
+    const fl = 1 + beat * (real ? .1 : 1), sky = 1 + beat * (real ? .6 : .5);
+    this.glow = real ? sky : fl;
     this.key.color.copy(r.key); this.key.intensity = r.keyI * fl; this.key.position.lerpVectors(r.keyNear, r.keyPos, this.away || 0);
     const at = this.key.position; this.floorShadow.position.x = -4.4 * at.x / at.y; this.floorShadow.position.z = -2.6 * at.z / at.y;   // away from the light
     this.sun.color.copy(r.sun); this.sun.intensity = r.sunI; this.sun.position.copy(r.sunPos);
@@ -2482,7 +2485,7 @@ export class Turntable {
     const [first, second] = SOFT.uSpotSoft.value;
     SoftShadows.measure(this.key, r.wide, SOFT.uKeySoft.value);
     SoftShadows.measure(this.sun, SUN_SIZE * this.sun.position.length(), first); SoftShadows.measure(this.lampLight, LAMP_SIZE, second);        // three puts the one with a cookie first
-    this.scene.environmentIntensity = r.env * (1 + (fl - 1) * .5);
+    this.scene.environmentIntensity = r.env * sky;
   }
 
   buildDeck() {
@@ -3991,7 +3994,8 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
     }
     const soft = (this.softness ?? .036) / .036, half = Math.tan(cam.fov * Math.PI / 360) / (cam.zoom || 1), wide = .8 * soft;
     const far = wide / (2 * this.focus * half), blur = far + (Math.max(.036 * soft, LENS * nose) - far) * near;
-    return { at: this.focus, blur, slack: .035 + (.13 * (1 - nose) - .0) * near };
+    const on = Math.exp(-((Math.log(this.focus / home) / .3) ** 2));                               // focused on the deck: all of it
+    return { at: this.focus, blur, slack: .035 + .17 * (1 - nose) * on };
   }
 
   // The finished picture onto the screen, sharpened where it was drawn coarser than that, and the lamp's beam over it. A

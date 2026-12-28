@@ -59,7 +59,9 @@ Fireside is not a photo. It is a whole room at real size: a stone chimney with a
 
 <img src="docs/fireside.webp" alt="The turntable on its console in the fireside room, a log fire burning in a stone chimney behind it" width="100%">
 
-Step back (O), then drag to look around and scroll out to see all of it. The flames are a gas fire solved in three dimensions around those very logs: they cling to the wood, tear loose and go out. The coals breathe, and the light was traced from three places in the grate, so every shadow in the room moves with the fire.
+Step back (O), then drag to look around and scroll out to see all of it. The flames are a gas fire solved in three dimensions around those very logs: they cling to the wood, tear loose and go out. The coals breathe, and the light was traced from three places in the grate, so every shadow in the room moves with the fire, and the room brightens and dims with the flames you see.
+
+The camera focuses by itself on whatever you turn to or zoom in on: the clock on the mantel, the spines on a shelf, the chessmen in the corner. Tap something to focus on it.
 
 <img src="docs/fire.webp" alt="The log fire up close: flames between charred logs, glowing coals under the iron grate, sooty brick behind" width="100%">
 

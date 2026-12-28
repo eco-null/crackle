@@ -314,6 +314,12 @@ def windows(M):
     return out
 
 
+def stops(M):
+    """The wall is as thin as paper and the planks hang behind it: without these the evening shone in between the two, a bright line down the door's edge."""
+    y0, y1 = DOOR['y']; h = DOOR['h']; t = M['trim']
+    return [block('stop', (.076, .118, h + .12), (X1 + .043, y, (h + .12) / 2), t, bevel=0, uv=1.1, turn='x') for y in (y0 - .061, y1 + .061)] + [block('stop', (.076, y1 - y0 + .24, .118), (X1 + .043, (y0 + y1) / 2, h + .061), t, bevel=0, uv=1.1)]
+
+
 def door(M):
     """A plank door with iron strap hinges, shut."""
     y0, y1 = DOOR['y']; h = DOOR['h']; t = M['trim']; out = []
@@ -330,7 +336,7 @@ def door(M):
     out.append(block('stem', (.045, .016, .016), (X1 - .012, y1 - .095, 1.03), M['iron'], bevel=.006, uv=.3))
     out.append(block('lever', (.014, .115, .018), (X1 - .034, y1 - .145, 1.03), M['iron'], bevel=.006, uv=.3))
     out.append(block('rebate', (.02, y1 - y0 + .24, h + .20), (X1 + .078, (y0 + y1) / 2, h / 2 + .02), t, bevel=0, uv=1.1, turn='x'))      # what the planks shut against: no evening comes in round them
-    return [join(out, 'door')]
+    return [join(out + stops(M), 'door')]
 
 
 def build():

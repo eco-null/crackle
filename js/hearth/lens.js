@@ -13,7 +13,7 @@
 
 import * as THREE from 'three';
 import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
-import { CURVE, SEEN } from './film.js';
+import { CURVE } from './film.js';
 
 const quad = (frag, uniforms, defines = {}) => new FullScreenQuad(new THREE.ShaderMaterial({ uniforms, defines, fragmentShader: frag, depthTest: false, depthWrite: false, toneMapped: false,
   vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0., 1.); }' }));
@@ -49,7 +49,7 @@ export class Post {
         float d = textureLod(guest, vUv, 0.).r; for (int i = 0; i < 4; i++) d = min(d, textureLod(guest, vUv + (vec2(i & 1, i >> 1) * 2. - 1.) * px, 0.).r); gl_FragDepth = d;            // along its outline the nearer of two is the guest
         vec3 rgb = clamp(c.rgb / c.a, 0., 1.), at = shadeTo * vec3(vUv, 1.); float ao = mix(textureLod(tShade, at.xy / at.z, 0.).r, 1., smoothstep(.8, 1., max(rgb.r, max(rgb.g, rgb.b))));
         rgb *= max(vec3(ao), ((ao * (2.0404 * rgb - .3324) + (.6417 - 4.7951 * rgb)) * ao + (2.7552 * rgb + .6903)) * ao);
-        gl_FragColor = vec4(unfilm(rgb) / vec3(${SEEN.map((x) => x.toFixed(4))}), c.a);
+        gl_FragColor = vec4(taken(rgb), c.a);
       }`, { guest: v(null), tGuest: v(null), tShade: v(null), shadeTo: v(new THREE.Matrix3()), px: V2() });
     Object.assign(this.settle.material, { depthTest: true, blending: THREE.CustomBlending, blendSrc: THREE.SrcAlphaFactor, blendDst: THREE.OneMinusSrcAlphaFactor, blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor });
 
@@ -133,7 +133,7 @@ export class Post {
       void main() {
         vec3 sum = vec3(0.), m1 = vec3(0.), m2 = vec3(0.); float w = 0., d = 1., stays = 1.; vec2 at = vec2(0.);
         for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
-          vec2 o = vec2(x, y); vec4 t = textureLod(now, vUv + o * px, 0.); vec3 c = yc(less(t.rgb)); stays = min(stays, t.a); m1 += c; m2 += c * c; vec2 r = o + shift / px; float k = exp(-2.2 * dot(r, r)); sum += c * k; w += k;
+          vec2 o = vec2(x, y); vec4 t = textureLod(now, vUv + o * px, 0.); vec3 c = yc(less(t.rgb)); stays = min(stays, t.a); m1 += c; m2 += c * c; vec2 r = o + shift / px; float k = exp(-NEAR * dot(r, r)); sum += c * k; w += k;            // (a picture of four samples to the pixel is soft by one already)
           float q = textureLod(tDepth, vUv + o * px, 0.).r; if (q < d) { d = q; at = o * px; }
         }
         sum /= w; m1 /= 9.; vec3 dev = sqrt(max(m2 / 9. - m1 * m1, vec3(0.)));
@@ -151,7 +151,7 @@ export class Post {
           c = mix(h, sum, 1. / (n + 1.));
         }
         gl_FragColor = vec4(more(rgb(c)), n + 1.);
-      }`, { ...space, now: v(this.seen.texture), then: v(null), spin: v(0), disc: V4(), axis: v(new THREE.Vector3()), back: v(new THREE.Matrix4()), px: V2(), shift: v(this.shift), fresh: v(1), most: v(28) });
+      }`, { ...space, now: v(this.seen.texture), then: v(null), spin: v(0), disc: V4(), axis: v(new THREE.Vector3()), back: v(new THREE.Matrix4()), px: V2(), shift: v(this.shift), fresh: v(1), most: v(28) }, { NEAR: q.msaa ? '5.' : '2.2' });
   }
 
   setSize(w, h) {
@@ -194,7 +194,7 @@ export class Post {
   // How far it is to what lies at x, y (0..1 across the picture): asked for now, known a few frames later without holding the page up. The nearest thing that takes up a good part of the
   // spot counts, as a camera's own focus has it.
   gauge(x, y, size = .07) {
-    if (this.gauging) return; this.gauging = true;
+    if (this.gauging || this.fresh) return; this.gauging = true;                // (nothing to measure before the first frame at this size; and to ask would give the depth its place in memory at the size it had before)
     const b = this.bytes ||= new Uint8Array(100), t = this.gauges; this.go(this.probe, t, { spot: [x, y], wide: [size * this.h / this.w, size] });
     this.renderer.readRenderTargetPixelsAsync(t, 0, 0, 5, 5, b).then(() => { const z = []; for (let i = 0; i < 100; i += 4) z.push((b[i] / 255 + b[i + 1] / 65025 + b[i + 2] / 16581375) * 4096); z.sort((p, q) => p - q); this.away = z[7]; }).catch(() => {}).finally(() => { this.gauging = false; });
   }

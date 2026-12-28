@@ -34,7 +34,7 @@ def put(b):
 SIZE = {'floor': 2048, 'stone': 2048, 'plaster': 2048, 'beam': 1024, 'boards': 1024, 'trim': 1024, 'slab': 2048, 'hearthstone': 2048, 'firebox': 2048, 'fire_logs': 2048, 'fire_embers': 2048, 'fire_grate': 1024, 'iron': 512, 'brass': 512, 'B0714QGC72': 2048, 'B071W5V75T': 1024, 'B0735VV7XT': 2048, 'B07HSG8DPR': 1024,
         'library_top': 2048, 'library_books': 2048, 'library_records': 2048, 'library_walnut': 2048, 'library_parts': 2048, 'library_shelves': 1024, 'library_metal': 1024, 'library_dial': 1024,          # near the seat, and full of print
         # small things that stand near or are looked at closely
-        **{k: 1024 for k in ('AJNGLEHDEBCAAAAAFMBAAAAAAAAAIMDIEPPB', 'AGBBEIKPBOBAAAAAFMBAAAAAAAAAADPLIDGI', 'B07HSGP5PS', 'B07B8NZQ68', 'B07B8PXTSY', 'B07DT153M1', 'B075X1T4ZS', 'antique_ceramic_vase_01', 'potted_plant_04', 'potted_plant_02_pot', 'tea_set_01', 'dry_branches_medium_01', 'fleece', 'brass_goblets_01', 'marble_bust_01', 'pachira_aquatica_01_leaves', 'mantel_clock_01', 'wooden_lantern_01', 'camera_01', 'Camera_01_body', 'round_spectacles', 'wool_tartan', 'willow')}}
+        **{k: 1024 for k in ('AJNGLEHDEBCAAAAAFMBAAAAAAAAAIMDIEPPB', 'AGBBEIKPBOBAAAAAFMBAAAAAAAAAADPLIDGI', 'B07HSGP5PS', 'B07B8NZQ68', 'B07B8PXTSY', 'B07DT153M1', 'B075X1T4ZS', 'antique_ceramic_vase_01', 'potted_plant_04', 'potted_plant_02_pot', 'Ottoman_01', 'ornate_mirror_01', 'Ukulele_01', 'wicker_basket_02', 'chess_set_board', 'potted_plant_01_leaves', 'potted_plant_01_pot', 'fancy_picture_frame_02_canvas', 'hanging_picture_frame_02', 'hanging_picture_frame_03', 'fancy_picture_frame_01', 'wrought_iron', 'tea_set_01', 'dry_branches_medium_01', 'fleece', 'brass_goblets_01', 'marble_bust_01', 'pachira_aquatica_01_leaves', 'mantel_clock_01', 'wooden_lantern_01', 'camera_01', 'Camera_01_body', 'round_spectacles', 'wool_tartan', 'willow')}}
 FINE = {'B0735VV7XT': 1024, 'floor': 2048}                                                                    # relief smaller than the colour
 srgb = lambda x: np.where(x <= .0031308, x * 12.92, 1.055 * np.clip(x, 0, 1) ** (1 / 2.4) - .055)
 linear = lambda x: np.where(x <= .04045, x / 12.92, ((x + .055) / 1.055) ** 2.4)
@@ -144,20 +144,27 @@ def grow(a, w, h):
     return resize(a, (w, h), interpolation=INTER_LINEAR)
 
 def lightmap(name, a, small=8):
-    """a: rows from the bottom up, as Blender keeps them; the page's pictures start at the top."""
+    """a: rows from the bottom up, as Blender keeps them; the page's pictures start at the top. Returns the light as the page will find it."""
     from cv2 import dilate
     a = a[::-1].astype(np.float32); Hh, W = a.shape[:2]; w, h = W // small, Hh // small; base = shrink(a, w, h); peak = shrink(dilate(a, np.ones((small, small))), w, h)
-    base = np.maximum(np.maximum(base, dilate(peak, np.ones((3, 3))) / 3.6), 1e-4); r = np.sqrt(np.clip(a / grow(base, W, Hh) / 4, 0, 1)); Image.fromarray((r * 255 + .5).astype(np.uint8)).save(f'{OUT}/{name}.webp', quality=90, method=6, use_sharp_yuv=True)
+    base = np.maximum(np.maximum(base, dilate(peak, np.ones((3, 3))) / 3.6), 1e-4)
+    for _ in range(4): base = np.maximum(base, dilate(base, np.ones((3, 3))) / 7)          # never down a cliff from one cell to the next: halfway between a texel of the one and of the other the product would shine, a bright line on a dark wall
+    r = np.sqrt(np.clip(a / grow(base, W, Hh) / 4, 0, 1)); Image.fromarray((r * 255 + .5).astype(np.uint8)).save(f'{OUT}/{name}.webp', quality=90, method=6, use_sharp_yuv=True)
     half = np.ascontiguousarray(np.concatenate([base, np.ones((h, w, 1), np.float32)], 2).astype(np.float16)); head['maps'][name] = dict(w=w, h=h, base=put(zlib.compress(half.tobytes(), 9)))
+    return (4 * grow(base, W, Hh) * (np.asarray(Image.open(f'{OUT}/{name}.webp').convert('RGB')).astype(np.float32) / 255) ** 2)[::-1]
 
 def maps():
     for k in 'AB':
         F = [f'{SRC}/F{i}_{k}_clean.npy' for i in range(3)]
-        if os.path.exists(f'{SRC}/S_{k}_clean.npy'): lightmap(f'light-{k.lower()}', np.load(f'{SRC}/S_{k}_clean.npy'))
+        lamps = np.load(f'{SRC}/S_{k}_clean.npy').astype(np.float32) if os.path.exists(f'{SRC}/S_{k}_clean.npy') else None
         if all(map(os.path.exists, F)):
-            f = [np.load(x).astype(np.float32) for x in F]; lightmap(f'fire-{k.lower()}', sum(f))
+            f = [np.load(x).astype(np.float32) for x in F]; got = lightmap(f'fire-{k.lower()}', sum(f))
+            # Where a dark wall lies beside a hearthstone in the picture, a thousand times brighter, the packing leaves a ripple along the border: bright lines on the wall. What the fire's picture
+            # holds too much or too little there the lamps' picture gives back.
+            if lamps is not None: lamps = np.clip(lamps - (got - sum(f)) / 3, lamps * .3, lamps * 3)
             lum = np.stack([x @ np.array([.2126, .7152, .0722], np.float32) for x in f], -1)[::-1]; Hh, W = lum.shape[:2]; lum = shrink(lum, W // 4, Hh // 4) + 1e-5; v = lum / lum.sum(2, keepdims=True)
             Image.fromarray((np.clip(v, 0, 1) * 255 + .5).astype(np.uint8)).save(f'{OUT}/sway-{k.lower()}.webp', quality=88, method=6, use_sharp_yuv=True)
+        if lamps is not None: lightmap(f'light-{k.lower()}', lamps)
 
 def ways():
     """Which way each spot's light comes from, for the relief to be lit by: fitted to how much brighter the leaning surfaces were (bake.py, lean).
@@ -184,9 +191,10 @@ def corner_light(g):
     d, near = cKDTree(np.concatenate([at, part[:, None] * 100.], 1)).query(np.concatenate([at, part[:, None] * 100.], 1), 10, distance_upper_bound=.05, workers=3); none = near == len(at); near[none] = 0
     w = np.exp(-(d / (d[:, 1:6].clip(0, .05).mean(1, keepdims=True) * 1.3 + 1e-6)) ** 2) * np.clip((nr[near] * nr[:, None]).sum(-1), 0, 1) ** 4; w[none] = 0; w[:, 0] = np.maximum(w[:, 0], 1e-3)
     share = w / w.sum(1, keepdims=True)
+    alone = (~none).sum(1) < 5          # corners far apart, as on a painting: there is nobody to call one of them a spark
     def calm(a):
         # a spark among dark neighbours is shared out among all that lies near and faces the same way (settle.py)
-        a = np.array(a, np.float64); lum = a @ np.array([.2126, .7152, .0722]); top = np.sort(np.where(none, 0, lum[near]), 1)[:, -4] * 2.5 + 1e-3; k = np.minimum(1, top / (lum + 1e-9)); over = a * (1 - k)[:, None]; a = a * k[:, None]
+        a = np.array(a, np.float64); lum = a @ np.array([.2126, .7152, .0722]); top = np.sort(np.where(none, 0, lum[near]), 1)[:, -4] * 2.5 + 1e-3; k = np.where(alone, 1, np.minimum(1, top / (lum + 1e-9))); over = a * (1 - k)[:, None]; a = a * k[:, None]
         lit = (a @ np.array([.2126, .7152, .0722]))[near]; a += settle.spread(at, nr, over, ((lit * share).sum(1) + 2e-3).astype(np.float32))
         return np.stack([(a[:, i][near] * share).sum(1) for i in range(3)], 1)
     # wool: its corners lie buried in one another and are dark by chance; it takes what the fleece round about gets, less toward its roots
@@ -197,9 +205,22 @@ def corner_light(g):
         if W is not None: v = a[wool]; n8 = v[W]; l = n8.sum(-1); o = np.argsort(l, 1)[:, 72:114]; a[wool] = np.take_along_axis(n8, o[..., None], 1).mean(1) * deep[:, None]
         return a
     even = lambda a: calm_all(np.stack([np.bincount(inv, a[:, i]) / n for i in range(3)], 1))[inv]
-    sane = lambda a: a * np.minimum(1, 60 / np.maximum(a.max(1, keepdims=True), 1e-6)); get = lambda w: even(sane(np.nan_to_num(np.load(f'{SRC}/{w}_V.npy').astype(np.float64)[:, :3]))) if os.path.exists(f'{SRC}/{w}_V.npy') else np.zeros_like(g['co'], np.float64)
+    sane = lambda a: a * np.minimum(1, 60 / np.maximum(a.max(1, keepdims=True), 1e-6))
+    # a painting's corners lie under its frame, where no light comes; they take that of the nearest one in the open, or the dark would reach halfway to its middle
+    raw = {}
+    def load_(w):
+        if w not in raw: raw[w] = np.nan_to_num(np.load(f'{SRC}/{w}_V.npy').astype(np.float64)[:, :3]) if os.path.exists(f'{SRC}/{w}_V.npy') else np.zeros_like(g['co'], np.float64)
+        return raw[w]
+    flat = np.repeat(np.array([bool(re.search('artwork|canvas', str(m))) for m in g['mats']])[g['mat']], 3); dark = flat & (sum(load_(w).sum(1) for w in ('S', 'F0', 'F1', 'F2')) < 1e-5); lit = np.nonzero(flat & ~dark)[0]
+    if dark.any() and len(lit): spot = lambda i: np.concatenate([g['co'][i], np.repeat(g['part'], 3)[i, None] * 100.], 1); of = np.arange(len(flat)); of[dark] = lit[cKDTree(spot(lit)).query(spot(np.nonzero(dark)[0]))[1]]; print('corners under a frame', dark.sum())
+    else: of = slice(None)
+    get = lambda w: even(sane(load_(w)[of]))
     S = get('S'); F = [get(f'F{i}') for i in range(3)]
     if 'glow' in g: S = S + g['glow'] * info.get('shades', 1.8)
+    return bytes_of(S, F)
+
+def bytes_of(S, F):
+    """The light on corners as the page reads it: S the lamps', F the fire's from its three places."""
     f = sum(F); own = f @ np.array([.2126, .7152, .0722]); k = (own / (own + .5))[:, None]; fire = np.array([1., .43, .125]); f = f * (1 - k) + own[:, None] * fire / (fire @ np.array([.2126, .7152, .0722])) * k          # close to the fire its light has its colour
     lum = np.stack([x @ np.array([.2126, .7152, .0722]) for x in F], 1) + 1e-5; v = np.round(lum / lum.sum(1, keepdims=True) * 255); return [rgbm(S), rgbm(f), np.concatenate([v, np.zeros((len(v), 1))], 1).astype(np.uint8)]
 
@@ -217,6 +238,31 @@ def grid():
     head['gridData'] = [put(zlib.compress(np.ascontiguousarray(x).tobytes(), 9)) for x in res]
 
 
+SLENDER = ('hanging_picture_frame_02', 'hanging_picture_frame_03', 'fancy_picture_frame_01', 'iron', 'brass', 'library_metal', 'wrought_iron')
+
+def slender(g, light, of=SLENDER, limit=.05, reach=.02):
+    """Laths and rods three texels wide lie across the lightmap's grain and come out mottled. They go to the small things: cut into short pieces, each corner with the light of the
+    texels round about that face its way."""
+    from scipy.spatial import cKDTree
+    for k in 'AB':
+        h = dict(np.load(f'{SRC}/geo_{k}.npz')); take = ~h['hidden'] & np.isin(h['mats'][h['mat']], of)
+        if not take.any(): continue
+        c = np.repeat(take, 3); v = np.concatenate([h['co'][c], h['nr'][c], h['uv'][c]], 1).astype(np.float64).reshape(-1, 3, 8); mat, part = h['mat'][take], h['part'][take]
+        while True:          # the longest side in two, until none is too long: both neighbours of a side cut it alike
+            e = np.linalg.norm(v[:, [1, 2, 0], :3] - v[:, :, :3], axis=2); i = e.argmax(1); long = np.nonzero(e.max(1) > limit)[0]
+            if not len(long): break
+            i = i[long]; a, b, o = (v[long, (i + q) % 3] for q in range(3)); m = (a + b) / 2; v[long] = np.stack([a, m, o], 1); v = np.concatenate([v, np.stack([m, b, o], 1)]); mat = np.concatenate([mat, mat[long]]); part = np.concatenate([part, part[long]])
+        v = v.reshape(-1, 8); v[:, 3:6] /= np.linalg.norm(v[:, 3:6], axis=1, keepdims=True) + 1e-9
+        lit = [np.load(f'{SRC}/{w}_{k}_clean.npy').astype(np.float32) for w in ('S', 'F0', 'F1', 'F2')]; got = []
+        for a in lit:          # each picture has a size of its own
+            if not got or a.shape != got[0]: ok, at, nr = settle.places(np.load(f'{SRC}/lm_{k}.npy'), h['co'], h['nr'], a.shape[1], a.shape[0]); d, near = cKDTree(at).query(v[:, :3], 48, distance_upper_bound=reach * 2.5, workers=3); none = near == len(at); near[none] = 0; w = np.exp(-(d / reach) ** 2) * np.clip((nr[near] * v[:, None, 3:6]).sum(-1), 0, 1) ** 6; w[none] = 0; w[:, 0] += 1e-6; w /= w.sum(1, keepdims=True); got[:] = [a.shape]
+            got.append((a[ok][near] * w[..., None]).sum(1).astype(np.float64))
+        n = len(mat); at = len(info['V_parts']); names = info[k + '_parts']; info['V_parts'] += names; print('slender', k, int(take.sum()), 'triangles, now', n)
+        g = dict(co=np.concatenate([g['co'], v[:, :3].astype(np.float32)]), nr=np.concatenate([g['nr'], v[:, 3:6].astype(np.float32)]), uv=np.concatenate([g['uv'], v[:, 6:].astype(np.float32)]), hidden=np.concatenate([g['hidden'], np.zeros(n, bool)]),
+                 mat=np.concatenate([g['mat'], mat + len(g['mats'])]), part=np.concatenate([g['part'], (part + at).astype(g['part'].dtype)]), mats=np.concatenate([g['mats'], h['mats']]))
+        light = [np.concatenate([a, b]) for a, b in zip(light, bytes_of(got[1], got[2:]))]
+    return g, light
+
 def joints(g, light, of=('hearthstone', 'slab', 'stone')):
     """The sides of the stones that lie in the joints between them. Nobody's eye was found that sees them (bake.py, unseen), but through a joint two millimetres wide the
     evening outside would shine: they go to the small things, with no light on them."""
@@ -230,8 +276,8 @@ def joints(g, light, of=('hearthstone', 'slab', 'stone')):
     return g, light
 
 if __name__ == '__main__':
-    for k in 'AB': mesh(k, np.load(f'{SRC}/geo_{k}.npz'))
-    g = dict(np.load(f'{SRC}/geo_V.npz')); mesh('V', *joints(g, corner_light(g))); maps(); ways(); grid(); head.update(lo=LO.tolist(), span=SPAN)
+    for k in 'AB': g = dict(np.load(f'{SRC}/geo_{k}.npz')); g['hidden'] = g['hidden'] | np.isin(g['mats'][g['mat']], SLENDER); mesh(k, g)
+    g = dict(np.load(f'{SRC}/geo_V.npz')); mesh('V', *slender(*joints(g, corner_light(g)))); maps(); ways(); grid(); head.update(lo=LO.tolist(), span=SPAN)
     for k in ('lamps', 'candles', 'steam'): head[k] = info.get(k, [])
     j = json.dumps(head, separators=(',', ':')).encode(); j += b' ' * (-len(j) % 4)
     open(f'{OUT}/room.bin', 'wb').write(zlib.compress(np.uint32([0x48545248, len(j)]).tobytes() + j + b''.join(blob), 9)); tot = sum(os.path.getsize(f'{OUT}/{f}') for f in os.listdir(OUT))

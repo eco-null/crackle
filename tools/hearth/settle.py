@@ -59,6 +59,17 @@ def even(c, ok, at, nr, r=2, near=.03):
     return np.where((tot > 1e-6)[..., None], out / (tot[..., None] + 1e-9), c)
 
 
+def along(c, ok, at, nr, only, r=7, near=.03):
+    """The same as even(), farther, for the spots in only: the side of a picture frame is three texels wide and two hundred long, and has no neighbours but those up and down it."""
+    H, W = ok.shape; id_ = np.full((H, W), -1, np.int32); id_[ok] = np.arange(len(at)); y0, x0 = np.nonzero(only & ok); me = id_[y0, x0]; N = nr / (np.linalg.norm(nr, axis=1, keepdims=True) + 1e-9); v = c[ok]
+    out = np.zeros((len(me), c.shape[2]), np.float32); tot = np.zeros(len(me), np.float32)
+    for y in range(-r, r + 1):
+        for x in range(-r, r + 1):
+            i = id_[np.clip(y0 + y, 0, H - 1), np.clip(x0 + x, 0, W - 1)]; w = np.exp(-(x * x + y * y) / (.5 * r * r)) * (i >= 0) * np.exp(-((at[i] - at[me]) ** 2).sum(1) / near ** 2) * np.clip((N[i] * N[me]).sum(1), 0, 1) ** 12
+            tot += w; out += v[i] * w[:, None]
+    c = c.copy(); c[y0, x0] = out / (tot[:, None] + 1e-9); return c
+
+
 def narrow(ok, w=5):
     """Where a chart is less than about 2 w texels wide: too little for a denoiser to go by."""
     from scipy.ndimage import distance_transform_edt, maximum_filter

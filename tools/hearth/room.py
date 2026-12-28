@@ -12,7 +12,7 @@ import numpy as np
 from mathutils import Vector, Matrix
 from common import *
 import shell
-from shell import X0, X1, Y0, Y1, H, FX, BREAST, HEARTH, OPEN_W, OPEN_H, WIN, WIN_W, block, add, apply
+from shell import X0, X1, Y0, Y1, H, FX, BREAST, HEARTH, OPEN_W, OPEN_H, WIN, WIN_W, DOOR, block, add, apply
 
 OUT = []
 MANTEL = 1.495                                            # top of the mantel beam
@@ -167,7 +167,7 @@ def furnish(M):
     ph('brass_goblets', (X1 - .40, 1.52, cz), 0, .55, 900, only=['goblet_01']); ph('brass_goblets', (X1 - .34, 1.44, cz), 50, .55, 900, only=['goblet_02'])
     ph('marble_bust_01', (X1 - .27, 2.0, cz), -70, .80, 6000)
     # ---- whatever the others built ----
-    optional('hearthside', lambda m: hearthside(m, sofa, chair, M)); optional('library', lambda m: library(m, M)); walls()
+    optional('hearthside', lambda m: hearthside(m, sofa, chair, M)); optional('library', lambda m: library(m, M)); walls(); comforts(M)
 
 
 def put(objs, at, yaw=0, lean=0, **kw):
@@ -332,6 +332,61 @@ def walls():
     for o, foot, tip, lean in zip(br, ((-.364, -.561), (.429, .353)), ((-.306, .544), (.426, -.306)), ((-.16, -.10, 1), (.12, .16, 1))):          # they lie on the ground: up into the vase
         P = [v.co for v in o.data.vertices]; z = lambda q: sum(p.z for p in P if (p.xy - Vector(q)).length < .06) / max(1, sum((p.xy - Vector(q)).length < .06 for p in P)); a, b = Vector((*foot, z(foot))), Vector((*tip, z(tip)))
         o.data.transform(Matrix.Translation(Vector((1.62, 2.62, top - .24))) @ (b - a).rotation_difference(Vector(lean)).to_matrix().to_4x4() @ Matrix.Translation(-a))
+
+
+def fitting(M, at, face, kind='switch'):
+    """A light switch or a socket on a wall, as old as the room's wiring: an ivory plate that has yellowed, a rocker or a round well with two pins. face: the way it looks, degrees."""
+    ivory = pbr('switch_ivory', color=(.60, .52, .38), rough=.36); dark = pbr('switch_dark', color=(.030, .024, .018), rough=.5)
+    Q = [block('fitting', (.084, .009, .084), (0, .0045, 0), ivory, bevel=.0035, uv=.3, seg=3)]
+    if kind == 'switch':
+        k = block('fitting', (.030, .008, .052), (0, .011, 0), ivory, bevel=.0025, uv=.3); k.data.transform(Matrix.Translation(Vector((0, .0015, 0))) @ Matrix.Rotation(.10, 4, 'X')); Q += [block('fitting', (.034, .0012, .056), (0, .0092, 0), dark, bevel=.0004, uv=.3), k]
+    else:
+        def round_(r0, r1, y0, y1, m, n=28):
+            bm = bmesh.new(); rows = [[bm.verts.new((r * math.cos(i / n * 6.28318), y, r * math.sin(i / n * 6.28318))) for i in range(n)] for r, y in ((r0, y0), (r1, y1))]
+            for i in range(n): bm.faces.new((rows[0][i], rows[0][(i + 1) % n], rows[1][(i + 1) % n], rows[1][i])[::-1])
+            if r1 < .012 or m is dark: bm.faces.new(rows[1][::-1])
+            bmesh.ops.recalc_face_normals(bm, faces=bm.faces); o = add('fitting', bm, m, angle=40); box_uv(o, .3); return o
+        Q += [round_(.0245, .0225, .0092, .0098, ivory), round_(.0222, .0218, .0099, .0094, dark)] + [block('fitting', (.0045, .003, .0045), (x, .0102, 0), M['iron'], bevel=.001, uv=.3) for x in (-.0095, .0095)]
+    for q in (-.031, .031):
+        if kind == 'switch': Q.append(block('fitting', (.0055, .0018, .0055), (0, .0096, q), M['iron'], bevel=.0008, uv=.3))
+    put([join(Q, 'fitting')], at, face - 90)
+
+
+def silver(o):
+    """A mirror's glass gets a stuff of its own: the page draws in it what stands before it (HearthRoom.reflected)."""
+    me = o.data; me.materials.append(pbr('looking_glass', color=(.80, .82, .79), rough=.03, metal=1.)); R = o.matrix_world.to_3x3(); C = [(p, o.matrix_world @ p.center) for p in me.polygons if (R @ p.normal).normalized().x < -.999]; at = {}
+    for p, c in C: at[round(c.x, 3)] = at.get(round(c.x, 3), 0) + p.area
+    x = max(at, key=at.get)
+    for p, c in C:
+        if abs(c.x - x) < .0015: p.material_index = len(me.materials) - 1
+
+
+def comforts(M):
+    """What people who live here have hung up, put down and never put away: a corner with a stool and a game of chess, things on the mantel and the sill, a ukulele on its nail, switches where a hand looks for them."""
+    # ---- the corner by the ladder ----
+    ph('Ottoman_01', (-4.22, -1.34, 0), 98, .86, 4240)
+    side = ph('side_table_tall_01', (-4.52, -.72, 0), 32, .74, None); z = drop((-4.52, -.72), side)
+    B = ph('chess_set', (-4.52, -.72, z), 24, .62, 15000, tag='chess')
+    ph('wicker_basket_02', (-3.86, -1.86, 0), 20, 1.32, 7000)
+    ph('potted_plant_01', (-4.58, -1.98, 0), 60, .98, 46000, only=['stem', 'pebbles', 'pot', 'leaves'])
+    without(ph('fancy_picture_frame_02', (X0 + .040, -1.70, 1.66), 90, .62, 7000, ground=False), 'glass')
+    # ---- the right wall and the one behind ----
+    silver(ph('ornate_mirror_01', (X1 - .020, .10, 1.62), -90, 1.12, 7000, ground=False)[0])
+    ph('Ukulele_01', (.38, Y0 + .040, 1.46), 180, 1.12, 8912, ground=False); put([block('peg', (.012, .05, .012), (0, 0, 0), M['iron'], bevel=.003, uv=.3)], (.38, Y0 + .025, 1.46 + .245))
+    # ---- the mantel and the sill ----
+    my = BREAST - .135
+    without(ph('standing_picture_frame_01', (FX + .57, my + .02, MANTEL), -98, .92, None), 'glass'); ph('ceramic_vase_01', (FX - .52, my + .01, MANTEL), 0, .60, 5000)
+    lamp = without(ph('Lantern_01', (.00, Y1 + .125, WIN['z'][0] + .008), 24, .98, 7000), 'glass')
+    for m in {m for o in lamp for m in o.data.materials}:
+        for n in m.node_tree.nodes:
+            if n.type == 'BSDF_PRINCIPLED': n.inputs['Transmission Weight'].default_value = 0                             # brass, whatever its file says
+    # ---- wiring ----
+    for at, face, kind in (((X1, DOOR['y'][1] + .23, 1.10), 180, 'switch'), ((X1, .62, .30), 180, 'socket'), ((X0, -.255, .27), 0, 'socket'), ((.86, Y0, .30), 90, 'socket')): fitting(M, at, face, kind)
+    # the floor lamp's flex, from the middle of its coil up to the plug
+    from hearthside import Parts, sweep, curve, ring, lathe
+    P = Parts(); x, y, z = X0, -.255, .27; flex = pbr('flex', color=(.035, .026, .019), rough=.72)
+    P.add(*sweep(curve([(x + .050, y, z), (x + .066, y + .001, z - .004), (x + .078, y + .004, z - .030), (x + .074, y + .012, z - .10), (x + .060, y + .022, z - .18), (x + .064, y + .036, .040), (x + .082, y + .050, .012), (x + .104, y + .047, .0075), (x + .118, y + .030, .0095)], 60), ring(8), .0031, tile=.05))
+    P.add(*lathe([(0, .0105), (.0165, .0105), (.0172, .0125), (.0172, .026), (.0150, .032), (.0085, .044), (.0052, .054), (0, .055)], 24, at=(x, y, z), axis=(1, 0, 0), tile=.05)); put([P.object('flex', flex, 45)], (0, 0, 0))
 
 
 def candle_heights():

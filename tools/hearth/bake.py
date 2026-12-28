@@ -45,7 +45,9 @@ def looks(out):
         if b is None: continue
         i = b.inputs; own = json.loads(m['pbr']) if 'pbr' in m else {}
         d = dict(color=back(i['Base Color'])[0] or list(i['Base Color'].default_value)[:3], alpha=list(back(i['Alpha'])) if back(i['Alpha'])[0] else None, tint=own.get('tint') if isinstance(own.get('color'), str) else None)
-        for k, s in (('rough', 'Roughness'), ('metal', 'Metallic')): f, c = back(i[s]); d[k] = [f, c or 'R'] if f else i[s].default_value
+        for k, s in (('rough', 'Roughness'), ('metal', 'Metallic')):
+            f, c = back(i[s]); by = next((l.from_node for l in i[s].links), None); d[k] = [f, c or 'R'] if f else i[s].default_value
+            if by and by.type == 'MATH' and by.operation == 'MULTIPLY' and any(not q.is_linked and q.enabled and q.default_value < .01 for q in by.inputs[:2]): d[k] = 0.       # a glTF names one picture for both and takes the metal in it times nought: a painting is no metal
         nm = next((l.from_node for l in i['Normal'].links), None); d['normal'] = back(i['Normal'])[0]; d['bump'] = nm.inputs['Strength'].default_value if nm and nm.type == 'NORMAL_MAP' else 1
         d.update(transmission=i['Transmission Weight'].default_value, coat=i['Coat Weight'].default_value, sheen=i['Sheen Weight'].default_value, two=not m.use_backface_culling, emit=own['emit'] if isinstance(own.get('emit'), str) else [*i['Emission Color'].default_value][:3] if i['Emission Strength'].default_value and own.get('emit') else None, emit_strength=own.get('emit_strength', 0), glow=m.get('glow'))
         L[m.name] = d
@@ -123,7 +125,7 @@ def unwrap(objs, size, fill=.70):
 
 def fine(o):
     """Small things keep their light in their corners: a loudspeaker's side with four of them knows nothing of the shade across it. Long edges are cut, where they can be seen."""
-    longest = 9 if o.name.endswith('.shade') else .042 if o.name.startswith(('speaker', 'receiver', 'reading', 'open_book')) else .20 if o.name.startswith(('rack', 'curtain_rod', 'fire_tools', 'B07HSGP')) else .10 if o.name.startswith(('B07', 'mantel', 'curtain', 'log_', 'console', 'record')) else .13; me = o.data; co = np.empty(len(me.vertices) * 3, np.float32); me.vertices.foreach_get('co', co); co = co.reshape(-1, 3) @ np.array(o.matrix_world.to_3x3()).T; e = np.empty(len(me.edges) * 2, np.int32); me.edges.foreach_get('vertices', e); e = e.reshape(-1, 2)
+    longest = 9 if o.name.endswith('.shade') else .042 if o.name.startswith(('speaker', 'receiver', 'reading', 'open_book')) else .20 if o.name.startswith(('rack', 'curtain_rod', 'fire_tools', 'B07HSGP')) else .045 if 'picture_frame' in o.name else .10 if o.name.startswith(('B07', 'mantel', 'curtain', 'log_', 'console', 'record')) else .13; me = o.data; co = np.empty(len(me.vertices) * 3, np.float32); me.vertices.foreach_get('co', co); co = co.reshape(-1, 3) @ np.array(o.matrix_world.to_3x3()).T; e = np.empty(len(me.edges) * 2, np.int32); me.edges.foreach_get('vertices', e); e = e.reshape(-1, 2)
     if not len(e) or np.linalg.norm(co[e[:, 0]] - co[e[:, 1]], axis=1).max() < longest: return 0
     own = me.has_custom_normals; was = len(me.polygons)
     if own: n = np.empty(len(me.loops) * 3, np.float32); me.corner_normals.foreach_get('vector', n); me.attributes.new('was_normal', 'FLOAT_VECTOR', 'CORNER').data.foreach_set('vector', n)
@@ -240,7 +242,7 @@ def coverage(out, name, W, Hh):
 def clean(out, passes=('S', 'F0', 'F1', 'F2', 'SX', 'SY', 'SZ', 'FX', 'FY', 'FZ')):
     """Sparks shared out (settle.py), then the grain taken off."""
     import pyoidn, settle, shell
-    for name in 'AB':
+    for name in os.environ.get('PARTS', 'AB'):
         g = np.load(f'{out}/geo_{name}.npz'); lm = np.load(f'{out}/lm_{name}.npy'); known = {}
         for w in passes:
             f = f'{out}/{w}_{name}.npy'
@@ -250,7 +252,7 @@ def clean(out, passes=('S', 'F0', 'F1', 'F2', 'SX', 'SY', 'SZ', 'FX', 'FY', 'FZ'
             ok, at, nr = known[W, Hh]; side = np.abs(at[:, 0] - shell.FX); under = (at[:, 1] > shell.BREAST - .012) & (at[:, 1] < shell.BREAST + .11) & (np.abs(at[:, 2] - shell.HEARTH) < .03) & (side > .5) & (side < 1.36)
             if under.any(): v[tuple(i[under] for i in np.nonzero(ok))] = 0; ok = ok.copy(); ok[ok] = ~under; at, nr = at[~under], nr[~under]          # the hearth runs on under the chimney, and there the evening shines on it: what is seen of it has no part in that
             c, over = settle.settle(np.nan_to_num(v[..., :3]) * ok[..., None], ok, at, nr); thin = settle.narrow(ok); c[thin] = settle.even(c, ok, at, nr)[thin]; c = np.minimum(fill(c, ok), 60)
-            c = pyoidn.denoise(np.ascontiguousarray(c), hdr=True, filter_type='RTLightmap'); np.save(f'{out}/{w}_{name}_clean.npy', fill(np.maximum(c, 0), ok).astype(np.float16)); print('clean', w, name, W, Hh, 'sparks', round(over, 3), 'mean', round(float(v[ok][:, 1].mean()), 4), round(float(c[ok][:, 1].mean()), 4), flush=True)
+            c = pyoidn.denoise(np.ascontiguousarray(c), hdr=True, filter_type='RTLightmap'); c = settle.along(np.maximum(c, 0), ok, at, nr, settle.narrow(ok, 4)); np.save(f'{out}/{w}_{name}_clean.npy', fill(c, ok).astype(np.float16)); print('clean', w, name, W, Hh, 'sparks', round(over, 3), 'mean', round(float(v[ok][:, 1].mean()), 4), round(float(c[ok][:, 1].mean()), 4), flush=True)
 
 
 def geometry(out):

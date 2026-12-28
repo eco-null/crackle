@@ -7,6 +7,7 @@ import numpy as np
 
 # material: (how much light it gives back on average, how much of its colour stays)
 TUNE = {
+    'ceramic_vase_01': (.34, 1.1),
     'floor': (.082, .70), 'GothicCommode_01': (.062, .53), 'side_table_tall_01': (.060, .52), 'AJNGLEHDEBCAAAAAFMBAAAAAAAAAIMDIEPPB': (.138, .60), 'B07DT153M1_TRB_MDL_MR': (.290, .60), 'vintage_grandfather_clock_01': (.074, .80), 'trim': (.062, .80), 'beam': (.070, .84), 'boards': (.074, .84),
     'firebox': (.088, 1.), 'library_top': (.092, .86), 'library_walnut': (.088, .84), 'library_shelves': (.056, .80), 'library_books': (.120, .84), 'library_records': (.19, .85), 'stone': (.150, .74), 'slab': (.125, .80), 'plaster': (.36, .84),
     'B0714QGC72_TRB_MDL_MR': (.125, .84), 'B07HSG8DPR_TRB_MDL_MR': (.105, .85), 'wool_tartan': (.072, .70), 'cushion_velvet': (.075, .84), 'curtain_linen': (.27, .85), 'B071W5V75T_TRB_MDL_MR': (.40, .86),
