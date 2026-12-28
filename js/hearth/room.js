@@ -18,7 +18,8 @@ const HERE = new URL('../../assets/hearth/', import.meta.url).href, VERSION = '0
 const GRATE = new THREE.Vector3(-2.4, .36, -3.955);           // middle of the firebox floor
 const PROBE = new THREE.Vector3(-1.7, 1.25, -1.1), DESK = new THREE.Vector3(-.1, .98, .02);            // where the reflections are taken: the room's, and the console's for what stands on it
 const LO = new THREE.Vector3(-5, 0, -4.2), HI = new THREE.Vector3(2, 2.9, 2.4);
-const HOLD = { firebox: .20, 'fire-logs': .12, 'fire-embers': .10, 'wrought-iron': .5, iron: .10 };   // how much of the fire's own light the things in it show, see FRAG
+// how much of the fire's own light the things in and around it show (see FRAG): from where on it is held back, and how firmly
+const HOLD = { firebox: [.002, .45], 'fire-embers': [.002, .45], 'fire-logs': [.003, .45], 'wrought-iron': [.5, .62], iron: [.10, .62], hearthstone: [.08, .5], slab: [.12, .5] };
 const FLAME = .32;                                            // height of the fire's middle over the grate
 
 // ---------- the material ----------
@@ -48,7 +49,7 @@ const COMMON = `
 
 export const FRAG = `
   precision highp sampler3D; ${COMMON}
-  uniform vec3 uEye, uColor, uSway, uEmit; uniform float uFire, uLamps, uHold, uRough, uMetal, uBump, uGlow, uCoat, uShine, uSpec, uTaking, uCut; uniform vec2 uBakes;
+  uniform vec3 uEye, uColor, uSway, uEmit; uniform float uFire, uLamps, uRough, uMetal, uBump, uGlow, uCoat, uShine, uSpec, uTaking, uCut; uniform vec2 uBakes, uHold;
   uniform sampler2D map, relief, metalMap, emitMap, lightS, baseS, lightF, baseF, swayMap; uniform samplerCube shine, shineDesk;
   #ifdef SMALL
     uniform sampler3D fromS, fromF;
@@ -96,10 +97,9 @@ export const FRAG = `
       base.a = clamp((base.a - .42) / max(fwidth(base.a), 1e-4) + .5, 0., 1.); if (base.a < .5) discard;
     #endif
     #ifdef SOOT
-      // years of smoke: the opening's cheeks are black with it, and a smear of it climbs the stones over the lintel
+      // years of smoke: a smear of it climbs the stones over the lintel
       vec2 mouth = vec2(abs(vP.x - GRATE.x), vP.y); float rag = texture2D(map, vP.xy * vec2(.9, .45)).g * .5 - .1;
-      float smoke = smoothstep(.56, .51, mouth.x) * smoothstep(.355, .375, mouth.y) * smoothstep(1.075, 1.05, mouth.y) * smoothstep(.05, .62, mouth.y + rag) * .97;
-      smoke = max(smoke, smoothstep(.60, .10, mouth.x + rag) * smoothstep(1.03, 1.07, mouth.y) * smoothstep(1.62, 1.08, mouth.y + rag) * .62); base.rgb *= mix(vec3(1.), vec3(.10, .088, .080), smoke);
+      float smoke = smoothstep(.60, .10, mouth.x + rag) * smoothstep(1.03, 1.07, mouth.y) * smoothstep(1.62, 1.08, mouth.y + rag) * .62; base.rgb *= mix(vec3(1.), vec3(.10, .088, .080), smoke);
     #endif
     vec3 g = normalize(vN), n = g, V = normalize(uEye - vP); float rough = uRough, metal = uMetal;
     #ifdef TWO
@@ -125,7 +125,7 @@ export const FRAG = `
     #endif
     float flick = dot(sway, uSway) / max(.2, dot(sway, vec3(1.))) * uFire;
     S *= uLamps; F *= flick / 3.; float full0 = dot(F, LUM);
-    float hold = pow(1. + full0 / uHold + dot(S, LUM) * .10, -.62); F *= hold; S *= hold;                         // a hand's breadth from the flames it is a thousand times brighter than across the room: held back there, as an eye or a second exposure would
+    float hold = pow(1. + full0 / uHold.x + dot(S, LUM) * .10, -uHold.y); F *= hold; S *= hold;                         // a hand's breadth from the flames it is a thousand times brighter than across the room: held back there, as an eye or a second exposure would
     vec3 at = (vP - ROOM0) / (ROOM1 - ROOM0); at.z = 1. - at.z; vec3 to = GRATE - vP; float dist = length(to);
     #ifdef RELIEF
       #ifdef SMALL
@@ -162,7 +162,7 @@ export const FRAG = `
       vec3 l = normalize(near), h = normalize(l + V); float nl = max(0., dot(n, l)), a2 = clamp(a + .13 / (2. * dist), 0., 1.), gl = max(0., dot(g, normalize(to)));
       float full = uSpec * gl / (dist * dist), seen = smoothstep(.12, .75, full0 / max(full * flick, 1e-4)) * smoothstep(.02, .16, gl);            // what faces away from it, or lies in its shade, has no glint of it
       vec3 fr = f0 + (1. - f0) * pow(1. - max(0., dot(V, h)), 5.); float norm = a / a2; norm *= norm;
-      vec3 beam = EMBERS * uSpec * flick / (dist * dist);
+      vec3 beam = EMBERS * uSpec * flick / (dist * dist) * hold;
       #ifdef MIRROR
         beam *= .4;                                             // the flames themselves are in the mirror already
       #endif
@@ -289,7 +289,7 @@ export class HearthRoom {
   material(m, kind, uv) {
     const T = this.maps, v = (x) => ({ value: x }), d = { FINER: '-.6' }, small = kind === 'V', k = kind.toLowerCase();
     if (small) d.SMALL = ''; if (m.map) d.MAP = ''; if (m.relief) { d.RELIEF = ''; d.FLIPPED = '1.'; } if (m.metalMap) d.METALMAP = ''; if (m.alpha) d.CUTOUT = ''; if (m.two || m.alpha) d.TWO = ''; if (m.coat) d.COAT = ''; if (m.glowMap) d.EMBER = ''; if (m.name === 'stone') d.SOOT = '';
-    const u = { ...this.u, uUv: v(uv), uColor: v(new THREE.Vector3(...(m.color || [1, 1, 1]))), uRough: v(m.rough ?? .6), uMetal: v(typeof m.metal === 'number' ? m.metal : 0), uBump: v(m.bump ?? 1), uCoat: v(m.coat || 0), uShine: v(m.shade || m.alpha ? .5 : 1), uHold: v(HOLD[m.name] || 6), uEmit: v(new THREE.Vector3(...(m.emit || [0, 0, 0])).multiplyScalar(m.emit_strength || 0)), map: v(T[m.map]), relief: v(T[m.relief]), metalMap: v(T[m.metalMap]) };
+    const u = { ...this.u, uUv: v(uv), uColor: v(new THREE.Vector3(...(m.color || [1, 1, 1]))), uRough: v(m.rough ?? .6), uMetal: v(typeof m.metal === 'number' ? m.metal : 0), uBump: v(m.bump ?? 1), uCoat: v(m.coat || 0), uShine: v(m.shade || m.alpha ? .5 : 1), uHold: v(new THREE.Vector2(...HOLD[m.name] || [6, .62])), uEmit: v(new THREE.Vector3(...(m.emit || [0, 0, 0])).multiplyScalar(m.emit_strength || 0)), map: v(T[m.map]), relief: v(T[m.relief]), metalMap: v(T[m.metalMap]) };
     if (m.emitMap) { d.SHINING = ''; Object.assign(u, { emitMap: v(T[m.emitMap]), uGlow: v(m.emit_strength || 1) }); }
     if (m.glowMap) Object.assign(u, { glowMap: v(T[m.glowMap]), uGlow: v(2.3), uEmberTime: this.fire.clock.uEmberTime });
     if (!small) Object.assign(u, { lightS: v(T[`light-${k}`]), baseS: v(this.baseMaps[`light-${k}`]), lightF: v(T[`fire-${k}`]), baseF: v(this.baseMaps[`fire-${k}`]), swayMap: v(T[`sway-${k}`]), wayS: v(T[`from-${k}`]), wayF: v(T[`glare-${k}`]) });

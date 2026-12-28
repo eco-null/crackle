@@ -10,11 +10,12 @@ import hashlib, json, os, re, sys, zlib
 import numpy as np
 from PIL import Image
 import meshoptimizer as mo
+import settle
 
 SRC, OUT = sys.argv[1], sys.argv[2]; SCALE = float(sys.argv[3]) if len(sys.argv) > 3 else 1.
 info = json.load(open(f'{SRC}/info.json')); looks = json.load(open(f'{SRC}/looks.json')); os.makedirs(OUT, exist_ok=True)
 for f in os.listdir(OUT):
-    if f.endswith(('.webp', '.bin')) and f != 'outside.webp': os.remove(f'{OUT}/{f}')                      # (the wood outside comes from outside.py)
+    if f.endswith(('.webp', '.bin')) and f not in ('outside.webp', 'flame.webp', 'flame-way.webp'): os.remove(f'{OUT}/{f}')      # (the wood outside comes from outside.py, the flames from flames.py)
 same = {}
 def one(x):
     """A picture that came in twice, with a model used twice, is one."""
@@ -30,7 +31,7 @@ def put(b):
 
 
 # ---------- pictures ----------
-SIZE = {'floor': 2048, 'stone': 2048, 'plaster': 1024, 'beam': 1024, 'boards': 1024, 'trim': 512, 'slab': 1024, 'firebox': 2048, 'fire_logs': 2048, 'fire_embers': 2048, 'fire_grate': 1024, 'iron': 512, 'brass': 512, 'B0714QGC72': 2048, 'B071W5V75T': 1024, 'B0735VV7XT': 2048, 'B07HSG8DPR': 1024}
+SIZE = {'floor': 2048, 'stone': 2048, 'plaster': 1024, 'beam': 1024, 'boards': 1024, 'trim': 512, 'slab': 2048, 'hearthstone': 2048, 'firebox': 2048, 'fire_logs': 2048, 'fire_embers': 2048, 'fire_grate': 1024, 'iron': 512, 'brass': 512, 'B0714QGC72': 2048, 'B071W5V75T': 1024, 'B0735VV7XT': 2048, 'B07HSG8DPR': 1024}
 FINE = {'B0735VV7XT': 1024, 'floor': 2048}                                                                    # relief smaller than the colour
 srgb = lambda x: np.where(x <= .0031308, x * 12.92, 1.055 * np.clip(x, 0, 1) ** (1 / 2.4) - .055)
 linear = lambda x: np.where(x <= .04045, x / 12.92, ((x + .055) / 1.055) ** 2.4)
@@ -90,7 +91,7 @@ def material(name, small, parts):
     for k in ('alpha', 'two', 'coat', 'sheen', 'transmission', 'emit', 'emit_strength'):
         if m.get(k): d[k] = m[k]
     if isinstance(m.get('emit'), str): d['emitMap'] = save(clean + '-e', load(m['emit'], size), 84); del d['emit']
-    if m.get('glow'): d['glowMap'] = save(clean + '-g', load(m['glow'], 1024, 'L').convert('RGB'), 82)
+    if m.get('glow'): d['glowMap'] = save(clean + '-g', load(m['glow'], 2048, 'L').convert('RGB'), 82)
     if m['bump'] != 1: d['bump'] = round(m['bump'], 2)
     if shade: d['shade'] = 1
     head['materials'].append(d); names[key] = len(head['materials']) - 1; return names[key]
@@ -161,14 +162,14 @@ def ways():
     lum = np.array([.2126, .7152, .0722], np.float32); L = info.get('lean', .75)
     for k in 'AB':
         if not os.path.exists(f'{SRC}/N_{k}.npy'): continue
-        N = np.load(f'{SRC}/N_{k}.npy').astype(np.float32)[..., :3] * 2 - 1; ok = np.linalg.norm(N, axis=2) > .5; from_ = __import__('scipy.ndimage', fromlist=['x']).distance_transform_edt(~ok, return_distances=False, return_indices=True); N = N[from_[0], from_[1]]; N /= np.linalg.norm(N, axis=2, keepdims=True); Hh, W = N.shape[:2]
+        N = np.load(f'{SRC}/N_{k}.npy').astype(np.float32)[..., :3] * 2 - 1; ok = np.linalg.norm(N, axis=2) > .5; from_ = settle.NEAREST(ok); N = N[from_[0], from_[1]]; N /= np.linalg.norm(N, axis=2, keepdims=True); Hh, W = N.shape[:2]; g = np.load(f'{SRC}/geo_{k}.npz'); spots = settle.places(np.load(f'{SRC}/lm_{k}.npy'), g['co'], g['nr'], W, Hh)
         for w, name in (('S', 'from'), ('F', 'glare')):
             f = [f'{SRC}/{w}{x}_{k}_clean.npy' for x in 'XYZ']
             if not all(map(os.path.exists, f)): continue
             E0 = sum(np.load(f'{SRC}/{x}_{k}_clean.npy').astype(np.float32) for x in (['S'] if w == 'S' else ['F0', 'F1', 'F2'])) @ lum / (1 if w == 'S' else 3); E0 = shrink(E0, W, Hh); soft = np.quantile(E0, .3) * .02 + 1e-5; A = np.zeros((Hh, W, 3, 3), np.float32); b = np.zeros((Hh, W, 3), np.float32)
             for i, p in enumerate(f):
                 n = N.copy(); n[..., i] += L; n /= np.linalg.norm(n, axis=2, keepdims=True); ng = (n * N).sum(2); t = n - N * ng[..., None]; r = (np.load(p).astype(np.float32) @ lum + soft) / (E0 + soft) - .5 - .5 * ng; A += t[..., :, None] * t[..., None, :]; b += t * r[..., None]
-            a = np.linalg.solve(A + np.eye(3, dtype=np.float32) * .02, b[..., None])[..., 0]; a = np.stack([a[..., 0], a[..., 2], -a[..., 1]], -1); a /= 1 + np.linalg.norm(a, axis=2, keepdims=True)
+            a = np.linalg.solve(A + np.eye(3, dtype=np.float32) * .02, b[..., None])[..., 0]; a = settle.even(a, *spots); a = a[tuple(settle.NEAREST(spots[0]))]; a = np.stack([a[..., 0], a[..., 2], -a[..., 1]], -1); a /= 1 + np.linalg.norm(a, axis=2, keepdims=True)
             Image.fromarray((np.clip(a[::-1] * .5 + .5, 0, 1) * 255 + .5).astype(np.uint8)).save(f'{OUT}/{name}-{k.lower()}.webp', quality=90, method=6, use_sharp_yuv=True)
 
 def corner_light(g):
@@ -181,9 +182,9 @@ def corner_light(g):
     w = np.exp(-(d / (d[:, 1:6].clip(0, .05).mean(1, keepdims=True) * 1.3 + 1e-6)) ** 2) * np.clip((nr[near] * nr[:, None]).sum(-1), 0, 1) ** 4; w[none] = 0; w[:, 0] = np.maximum(w[:, 0], 1e-3)
     share = w / w.sum(1, keepdims=True)
     def calm(a):
-        # a spark among dark neighbours is a small lamp few rays found: shared out among them, not thrown away
-        a = np.array(a, np.float64); lum = a @ np.array([.2126, .7152, .0722]); top = np.sort(np.where(none, 0, lum[near]), 1)[:, -4] * 2.5 + 1e-4; k = np.minimum(1, top / (lum + 1e-9)); over = a * (1 - k)[:, None]; a = a * k[:, None]
-        for i in range(3): a[:, i] += np.bincount(near.ravel(), (over[:, i][:, None] * share).ravel(), len(a))
+        # a spark among dark neighbours is shared out among all that lies near and faces the same way (settle.py)
+        a = np.array(a, np.float64); lum = a @ np.array([.2126, .7152, .0722]); top = np.sort(np.where(none, 0, lum[near]), 1)[:, -4] * 2.5 + 1e-3; k = np.minimum(1, top / (lum + 1e-9)); over = a * (1 - k)[:, None]; a = a * k[:, None]
+        lit = (a @ np.array([.2126, .7152, .0722]))[near]; a += settle.spread(at, nr, over, ((lit * share).sum(1) + 2e-3).astype(np.float32))
         return np.stack([(a[:, i][near] * share).sum(1) for i in range(3)], 1)
     # wool: its corners lie buried in one another and are dark by chance; it takes what the fleece round about gets, less toward its roots
     wool = np.isin(part, [i for i, q in enumerate(info['V_parts']) if q.startswith('sheepskin')]); W = None
@@ -213,9 +214,21 @@ def grid():
     head['gridData'] = [put(zlib.compress(np.ascontiguousarray(x).tobytes(), 9)) for x in res]
 
 
+def joints(g, light, of=('hearthstone', 'slab', 'stone')):
+    """The sides of the stones that lie in the joints between them. Nobody's eye was found that sees them (bake.py, unseen), but through a joint two millimetres wide the
+    evening outside would shine: they go to the small things, with no light on them."""
+    for k in 'AB':
+        h = np.load(f'{SRC}/geo_{k}.npz'); take = h['hidden'] & np.isin(h['mats'][h['mat']], of)
+        if not take.any(): continue
+        c = np.repeat(take, 3); n = int(c.sum()); at = len(info['V_parts']); info['V_parts'].append('joints')
+        g = dict(co=np.concatenate([g['co'], h['co'][c]]), nr=np.concatenate([g['nr'], h['nr'][c]]), uv=np.concatenate([g['uv'], h['uv'][c]]), hidden=np.concatenate([g['hidden'], np.zeros(n // 3, bool)]),
+                 mat=np.concatenate([g['mat'], h['mat'][take] + len(g['mats'])]), part=np.concatenate([g['part'], np.full(n // 3, at, g['part'].dtype)]), mats=np.concatenate([g['mats'], h['mats']]))
+        dark = [rgbm(np.zeros((n, 3))), rgbm(np.zeros((n, 3))), np.tile(np.uint8([85, 85, 85, 0]), (n, 1))]; light = [np.concatenate([a, b]) for a, b in zip(light, dark)]
+    return g, light
+
 if __name__ == '__main__':
     for k in 'AB': mesh(k, np.load(f'{SRC}/geo_{k}.npz'))
-    g = dict(np.load(f'{SRC}/geo_V.npz')); mesh('V', g, corner_light(g)); maps(); ways(); grid(); head.update(lo=LO.tolist(), span=SPAN)
+    g = dict(np.load(f'{SRC}/geo_V.npz')); mesh('V', *joints(g, corner_light(g))); maps(); ways(); grid(); head.update(lo=LO.tolist(), span=SPAN)
     for k in ('lamps', 'candles', 'steam'): head[k] = info.get(k, [])
     j = json.dumps(head, separators=(',', ':')).encode(); j += b' ' * (-len(j) % 4)
     open(f'{OUT}/room.bin', 'wb').write(zlib.compress(np.uint32([0x48545248, len(j)]).tobytes() + j + b''.join(blob), 9)); tot = sum(os.path.getsize(f'{OUT}/{f}') for f in os.listdir(OUT))

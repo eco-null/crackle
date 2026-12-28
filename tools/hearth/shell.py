@@ -329,6 +329,7 @@ def door(M):
     out.append(block('plate', (.006, .042, .20), (X1 + .010, y1 - .095, 1.0), M['iron'], bevel=.003, uv=.3))
     out.append(block('stem', (.045, .016, .016), (X1 - .012, y1 - .095, 1.03), M['iron'], bevel=.006, uv=.3))
     out.append(block('lever', (.014, .115, .018), (X1 - .034, y1 - .145, 1.03), M['iron'], bevel=.006, uv=.3))
+    out.append(block('rebate', (.02, y1 - y0 + .24, h + .20), (X1 + .078, (y0 + y1) / 2, h / 2 + .02), t, bevel=0, uv=1.1, turn='x'))      # what the planks shut against: no evening comes in round them
     return [join(out, 'door')]
 
 

@@ -93,9 +93,15 @@ def unseen(objs, solid):
                 for i in go:
                     if cast(q, Vector(d[i] / dist[i]), float(dist[i]))[0] is None: seen = True; break
                 if seen: break
+            if not seen:                                                                       # once more and slower: the first eyes may all stand behind one armchair
+                for w in ((.34, .33, .33), (.6, .2, .2)):
+                    p = a[k] * w[0] + b[k] * w[1] + c[k] * w[2] + m * .0025; d = eyes - p; dist = np.linalg.norm(d, axis=1); go = np.nonzero((d @ m) / dist > .03)[0][:130]; q = Vector(p)
+                    for i in go:
+                        if cast(q, Vector(d[i] / dist[i]), float(dist[i]))[0] is None: seen = True; break
+                    if seen: break
             hid[k] = not seen
         # a neighbour of something visible stays: its edge can be seen
-        vis = np.zeros(len(v), bool); vis[t[~hid].reshape(-1)] = True; hid &= ~vis[t].any(1); x = o.data.attributes.new('hidden', 'INT', 'FACE'); x.data.foreach_set('value', hid.astype(np.int32)); total += len(hid); gone += hid.sum()
+        vis = np.zeros(len(v), bool); vis[t[~hid].reshape(-1)] = True; hid &= ~vis[t].any(1); vis[t[~hid].reshape(-1)] = True; hid &= ~vis[t].any(1); x = o.data.attributes.new('hidden', 'INT', 'FACE'); x.data.foreach_set('value', hid.astype(np.int32)); total += len(hid); gone += hid.sum()
     print('unseen', gone, 'of', total, flush=True)
 
 
@@ -203,7 +209,7 @@ def light(out, which, spp, size, threads):
     for name in os.environ.get('PARTS', 'AB' if way >= 0 or which == 'N' else 'ABGV'):                                                # PARTS=BGV takes up a pass that was cut short
         t = time.time(); o = bpy.data.objects[name]; o.hide_set(False); bpy.ops.object.select_all(action='DESELECT'); o.select_set(True); bpy.context.view_layer.objects.active = o
         if name == 'V':
-            a = o.data.color_attributes.new(name='bake', type='FLOAT_COLOR', domain='CORNER'); o.data.color_attributes.active_color = a; b.target = 'VERTEX_COLORS'; c.samples = max(8, round(spp * 1.5))
+            a = o.data.color_attributes.new(name='bake', type='FLOAT_COLOR', domain='CORNER'); o.data.color_attributes.active_color = a; b.target = 'VERTEX_COLORS'; c.samples = max(8, spp * 3)      # no denoiser helps here
             bpy.ops.object.bake(type='DIFFUSE'); v = np.empty(len(a.data) * 4, np.float32); a.data.foreach_get('color', v); np.save(f'{out}/{which}_V.npy', v.reshape(-1, 4)[:, :3].astype(np.float16))
         else:
             W, Hh = info[name]
@@ -232,19 +238,17 @@ def coverage(out, name, W, Hh):
 
 
 def clean(out, passes=('S', 'F0', 'F1', 'F2', 'SX', 'SY', 'SZ', 'FX', 'FY', 'FZ')):
-    import cv2, pyoidn
-    info = json.load(open(f'{out}/info.json'))
+    """Sparks shared out (settle.py), then the grain taken off."""
+    import pyoidn, settle
     for name in 'AB':
+        g = np.load(f'{out}/geo_{name}.npz'); lm = np.load(f'{out}/lm_{name}.npy'); known = {}
         for w in passes:
             f = f'{out}/{w}_{name}.npy'
             if not os.path.exists(f): continue
-            v = np.load(f).astype(np.float32); Hh, W = v.shape[:2]; ok = coverage(out, name, W, Hh) & (v[..., 3] > 0); c = np.nan_to_num(v[..., :3])
-            # a lone bright texel is a small lamp that few rays found: what it has over its neighbours is shared out among them, never thrown away, or the small lamps go out
-            lum = c @ np.array([.2126, .7152, .0722], np.float32); med = cv2.medianBlur(fill(lum, ok), 5); near = cv2.GaussianBlur(lum * ok, (0, 0), 3) / (cv2.GaussianBlur(ok.astype(np.float32), (0, 0), 3) + 1e-4)
-            k = np.minimum(1, (np.maximum(med, near) * 2.5 + 2e-3) / (lum + 1e-6))[..., None]; over = c * (1 - k) * ok[..., None]; c = c * k
-            for s in (1.6, 3.2): share = cv2.GaussianBlur(ok.astype(np.float32), (0, 0), s); c += cv2.GaussianBlur(over / (share[..., None] + 1e-3), (0, 0), s) * ok[..., None] * .5
-            c = fill(c, ok)
-            c = np.minimum(c, 60); c = pyoidn.denoise(np.ascontiguousarray(c), hdr=True, filter_type='RTLightmap'); np.save(f'{out}/{w}_{name}_clean.npy', fill(np.maximum(c, 0), ok).astype(np.float16)); print('clean', w, name, W, Hh, round(float(ok.mean()), 3), flush=True)
+            v = np.load(f).astype(np.float32); Hh, W = v.shape[:2]
+            if (W, Hh) not in known: known[W, Hh] = settle.places(lm, g['co'], g['nr'], W, Hh)
+            ok, at, nr = known[W, Hh]; c, over = settle.settle(np.nan_to_num(v[..., :3]) * ok[..., None], ok, at, nr); thin = settle.narrow(ok); c[thin] = settle.even(c, ok, at, nr)[thin]; c = np.minimum(fill(c, ok), 60)
+            c = pyoidn.denoise(np.ascontiguousarray(c), hdr=True, filter_type='RTLightmap'); np.save(f'{out}/{w}_{name}_clean.npy', fill(np.maximum(c, 0), ok).astype(np.float16)); print('clean', w, name, W, Hh, 'sparks', round(over, 3), 'mean', round(float(v[ok][:, 1].mean()), 4), round(float(c[ok][:, 1].mean()), 4), flush=True)
 
 
 def geometry(out):

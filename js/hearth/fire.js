@@ -6,23 +6,23 @@
 // was filmed from where this page looks at it, in three upright slabs one behind the other, which stand here at their places between the logs, so
 // that the flames have depth and the wood in front of them covers them.
 //
-// One picture holds all frames. Its lightness is how much light a sight line gathered; its tint says how that is shared among the slabs. A second,
+// One picture holds all frames. Its lightness is how much light a sight line gathered; its colour says how that is shared among the slabs. A second,
 // small picture says how the glowing gas moves in each frame: between two frames everything is carried along its own way, so that a flame climbs
 // evenly at any refresh rate. The film never comes round the same way: at places where the fire stands much as it did at another moment, it may go
 // over to that one.
 //
 // Then it is exposed. The gas has one colour, a deep orange, and every channel of a sensor fills up on its own: the yellow and the white are red and
-// green running full. Everything that glows here says what the screen is to show; unseen() takes back beforehand what the page does to the
-// room's light on its way there: a flame that goes through a second camera turns to salmon and milk.
+// green running full. Everything that glows here says what the screen is to show, and unseen() takes back beforehand what the page does to the
+// room's light on its way there. Without that a flame would be filmed twice, and come out as salmon and milk.
 
 import * as THREE from 'three';
 import { CURVE, SEEN } from './film.js';
 export { SEEN };
 
-// exposure times white balance, as in deck3d's backdrop
-// From what the screen should show (linear, 1 = full) to light in the room: the one step that knows about the page's film and exposure.
+// From what the screen should show (linear, 1 = full) to light in the room: the one step that knows about the page's film, its exposure and the
+// twentieth of the colour it takes out.
 export const UNSEEN = `${CURVE}
-  vec3 unseen( vec3 display ) { return unfilm( display ) / vec3( ${SEEN.map((v) => v.toFixed(3)).join(', ')} ); }`;
+  vec3 unseen( vec3 display ) { vec3 c = unfilm( display ); return max( mix( vec3( dot( c, vec3( .2126, .7152, .0722 ) ) ), c, 1. / .95 ), 0. ) / vec3( ${SEEN.map((v) => v.toFixed(3)).join(', ')} ); }`;
 
 // ---------- chance ----------
 // Smooth wandering between -1 and 1 that never repeats: a sine, or a few of them, is heard as a sine.
@@ -88,13 +88,13 @@ const AGE = 1000;                                                    // seconds 
 const SENSOR = `${UNSEEN}
   vec3 full( vec3 c ) { return 1. - exp( - c ); }
   vec3 sensor( vec3 c ) { float e = max( c.r, c.b ), e3 = e * e * e; return unseen( full( c ) ) * ( 1. + 3. * e3 / ( e3 + 6000. ) * vec3( 1., .82, .62 ) ); }
-  vec3 glowing( float e ) { float g = e * ( .14 + .06 * e / ( e + 6. ) ); return vec3( e, g, .07 * pow( g, 2.2 ) ); }`;
+  vec3 glowing( float e ) { e /= 1. + e / 45.; float g = e * ( .14 + .06 * e / ( e + 6. ) ); return vec3( e, g, .055 * pow( g, 2.2 ) ); }`;
 
 // One slab of the film. It stands upright and parallel to the logs, where its light is; for the depth test alone it is moved toward the eye, to the
 // slab's front, because what lies within the slab has already cut the sight lines when it was filmed.
 const CARD_VERTEX = `
   precision highp float;
-  in vec3 position; in vec4 slab; in vec3 pick;                      // slab: how far back its middle and its front are, and which way; pick: how to read its share from the tint
+  in vec3 position; in vec4 slab; in vec3 pick;                      // slab: how far back its middle and its front are, and which way; pick: which of the three it is
   uniform mat4 modelMatrix, viewMatrix, projectionMatrix;
   uniform vec3 cameraPosition; uniform vec4 uFrame; uniform vec2 uSlant; uniform float uTall;
   out vec2 vAt; out vec3 vPick; out vec2 vPlace;
@@ -113,8 +113,9 @@ const CARD_FRAGMENT = `
   uniform sampler2D uFilm, uWay;
   uniform vec4 uOne, uTwo, uTime;                                    // the frames before and after now, in the film and where it is going over to; time: how far between them, and how far over
   uniform vec4 uCells;                                               // a frame's share of the picture, and the picture in texels
-  uniform vec3 uCode;                                                // how brightness is written down: the most there is, the power; how far the motion picture reaches, in frames
-  uniform float uGain, uHide, uBlue;
+  uniform vec4 uCode;                                                // how brightness is written down: the most there is, the power; how far the motion picture reaches, in frames; how much lighter than its foot the most is
+  uniform mat3 uPick;                                                // from the colour to the roots of the three shares
+  uniform float uGain, uHide, uBlue, uFoot;
   const vec3 LUMA = vec3( .299, .587, .114 );
   vec2 inside( vec2 cell, vec2 p ) { return cell + clamp( p, .008, .992 ) * uCells.xy; }
   vec2 way( vec2 cell, vec2 p, float back ) { return ( texture( uWay, ( inside( cell, p ) + vec2( 0., back ) ) * vec2( 1., .5 ) ).rg - ${(128 / 255).toFixed(6)} ) * uCode.z; }
@@ -126,8 +127,9 @@ const CARD_FRAGMENT = `
     return ( texture( uFilm, a ).rgb * g0.x + texture( uFilm, vec2( b.x, a.y ) ).rgb * g1.x ) * g0.y + ( texture( uFilm, vec2( a.x, b.y ) ).rgb * g0.x + texture( uFilm, b ).rgb * g1.x ) * g1.y;
   }
   float light( vec2 cell, vec2 p ) {
-    vec3 c = cubic( inside( cell, p ) ); float e = dot( c, LUMA );
-    return e < .004 ? 0. : pow( e, uCode.y ) * uCode.x * clamp( dot( vPick, c ) / e, 0., 1. );
+    vec3 c = cubic( inside( cell, p ) ); float y = dot( c, LUMA ), e = ( y - uFoot ) / uCode.w; if ( e < .02 ) return 0.;
+    vec3 share = max( uPick * ( c - y ) + .3333, 0. ); share *= share;
+    return pow( e, uCode.y ) * uCode.x * dot( vPick, share ) / ( share.x + share.y + share.z + 1e-5 );
   }
   // between two frames: the one before carried on, the one after carried back, each along its own motion
   float between( vec4 cells, float t, vec2 p ) {
@@ -203,7 +205,7 @@ export const EMBER = `${UNSEEN}
     if ( mask < .004 ) return vec3( 0. );
     float draught = emberNoise( p * 9. + time * vec3( .10, - .15, .05 ) ), coal = emberNoise( p * 43. + time * vec3( - .20, .15, .25 ) );
     float crawl = emberNoise( p * 150. + time * vec3( .55, .35, - .45 ) ) + .6 * emberNoise( p * 310. - time * vec3( .60, .85, .40 ) );
-    float T = 1235. + 290. * draught + 230. * coal + 120. * crawl + 170. * ( mask - .5 );
+    float T = 1330. + 290. * draught + 230. * coal + 120. * crawl + 170. * ( mask - .5 );
     float power = exp( 9.6 - 12600. / clamp( T, 850., 1650. ) ), t = clamp( ( T - 1000. ) / 600., 0., 1. );
     vec3 c = 1. - exp( - vec3( 1., .080 + .190 * t, .002 + .010 * t ) * power * mask );
     return unseen( c * ( 1. + 3. * power * mask / ( power * mask + 14. ) ) );
@@ -255,7 +257,7 @@ const QUAD = [-.5, -.5, 0, .5, -.5, 0, .5, .5, 0, -.5, .5, 0];
 // ---------- the fire ----------
 const SPARKS = 48;
 export class Fire {
-  // film: { map: the frames, way: how they move, data: what flames.json says }, textures as they come (no flip, no conversion), or nothing: then there are only embers
+  // film: { map: the frames, way: how they move, data: what flame.json says }, textures as they come (no flip, no conversion), or nothing: then there are only embers
   constructor(renderer, { quality = 'high', film = null } = {}) {
     this.renderer = renderer; this.film = film; this.quality = quality;
     this.group = new THREE.Group();
@@ -269,7 +271,7 @@ export class Fire {
     if (film) this.#buildCards();
     this.#buildSparks();
     this.#buildHaze();
-    if (film) { this.at = 8; this.stay = film.data.jumps.map(() => -99); this.#plan(); this.#show(); this.#shine(); }
+    if (film) { this.at = 8; this.shown = new Float32Array((film.data.frames >> 3) + 1).fill(-99); this.#plan(); this.#show(); this.#shine(); }
   }
 
   #random() { return (lattice(this.chance++, 77) + 1) / 2; }
@@ -278,15 +280,15 @@ export class Fire {
     const { map, way, data: d } = this.film, geo = new THREE.BufferGeometry(), v = (value) => ({ value });
     geo.setIndex([0, 1, 2, 0, 2, 3]);
     geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, .38, 0), .7);
-    this.see = { uFilm: v(map), uWay: v(way), uOne: v(new THREE.Vector4()), uTwo: v(new THREE.Vector4()), uTime: v(new THREE.Vector4()), uFrame: v(new THREE.Vector4(...d.frame)), uSlant: v(new THREE.Vector2(...d.slant)), uTall: v(1), uGain: v(1), uHide: v(.9), uBlue: v(.05),
-      uCells: v(new THREE.Vector4(1 / d.cols, 1 / d.rows, map.image.width, map.image.height)), uCode: v(new THREE.Vector3(d.peak, d.power, d.reach)) };
+    this.see = { uFilm: v(map), uWay: v(way), uOne: v(new THREE.Vector4()), uTwo: v(new THREE.Vector4()), uTime: v(new THREE.Vector4()), uFrame: v(new THREE.Vector4(...d.frame)), uSlant: v(new THREE.Vector2(...d.slant)), uTall: v(1), uGain: v(1), uFoot: v(d.foot), uHide: v(.9), uBlue: v(.05),
+      uCells: v(new THREE.Vector4(1 / d.cols, 1 / d.rows, map.image.width, map.image.height)), uCode: v(new THREE.Vector4(d.peak, d.power, d.reach, d.full)), uPick: v(new THREE.Matrix3().set(...d.pick.flat())) };
     // Light adds to light. Only where the soot is so dense that the picture runs full does it also hide some of what is behind it: a wall seen through
     // two oranges would turn them pink.
     this.cards = []; const order = d.slabs.map((s, i) => i).sort((a, b) => d.slabs[b][0] - d.slabs[a][0]);
     order.forEach((i, n) => {
       const g = geo.clone(), four = (a) => new THREE.Float32BufferAttribute([...a, ...a, ...a, ...a], a.length); g.boundingSphere = geo.boundingSphere;
       const [l, b, r, t] = d.box[i]; g.setAttribute('position', new THREE.Float32BufferAttribute([l, b, 0, r, b, 0, r, t, 0, l, t, 0], 3));             // no more of the frame than ever glows
-      g.setAttribute('slab', four([...d.slabs[i], 0, 0])); g.setAttribute('pick', four(d.pick[i]));
+      g.setAttribute('slab', four([...d.slabs[i], 0, 0])); g.setAttribute('pick', four([0, 1, 2].map((k) => +(k === i))));
       const m = glowing(CARD_VERTEX, CARD_FRAGMENT, this.see); m.blendDst = THREE.OneMinusSrcAlphaFactor;
       const card = new THREE.Mesh(g, m); card.renderOrder = 10 + n * .1; this.cards.push(card); this.group.add(card);
     });
@@ -314,27 +316,28 @@ export class Fire {
     geo.setAttribute('position', new THREE.Float32BufferAttribute(QUAD, 3)); geo.setIndex([0, 1, 2, 0, 2, 3]);
     geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, .36, 0), .5);
     this.sides = new THREE.Vector3(1 / 3, 1 / 3, 1 / 3);
-    this.haze = new THREE.Mesh(geo, glowing(HAZE_VERTEX, HAZE_FRAGMENT, { uNoise: { value: noise() }, uTime: this.clock.uEmberTime, uLevel: { value: .05 }, uSides: { value: this.sides }, uPlace: { value: new THREE.Vector4(0, .35, -.10, .36) } }));
+    this.haze = new THREE.Mesh(geo, glowing(HAZE_VERTEX, HAZE_FRAGMENT, { uNoise: { value: noise() }, uTime: this.clock.uEmberTime, uLevel: { value: .035 }, uSides: { value: this.sides }, uPlace: { value: new THREE.Vector4(0, .35, -.10, .36) } }));
     this.haze.renderOrder = 9;
     this.group.add(this.haze);
   }
 
-  // Where the film goes next: on for a while, then over to another moment that looks like the one it has reached. What was shown lately waits.
+  // Where the film goes next: on for a while, then over to another moment that looks like the one it has reached. What was on lately waits, all of it
+  // that would be seen again in the second and a half after the crossing.
   #plan() {
-    const { jumps, ends } = this.film.data, end = ends.find((e) => e > this.at), least = this.at + 24 + 60 * this.#random(); let best = -1, most = -1;
+    const { jumps, ends } = this.film.data, end = ends.find((e) => e > this.at), least = this.at + 20 + 50 * this.#random(); let best = -1, most = -1;
     for (let i = 0; i < jumps.length; i++) {
-      const [from, , good] = jumps[i]; if (from <= this.at + 1 || from > end) continue;
-      const score = (from < least ? .001 : 1) * good * Math.min(1, (this.time - this.stay[i]) / 40 + .02) * (.15 + this.#random());
+      const [from, to, good] = jumps[i]; if (from <= this.at + 1 || from > end) continue;
+      let last = -99; for (let b = to + 4 >> 3; b <= to + 44 >> 3 && b < this.shown.length; b++) last = Math.max(last, this.shown[b]);
+      const score = (from < least ? .001 : 1) * good * (.004 + Math.min(1, (this.time - last) / 14) ** 3) * (.3 + this.#random());
       if (score > most) { most = score; best = i; }
     }
-    // every take has a few places to leave it shortly before its end
-    this.next = best; this.jump = jumps[best] || [Math.max(this.at, end - this.film.data.fade - 2), 0];
+    this.jump = jumps[best] || [Math.max(this.at, end - this.film.data.fade - 2), 0];                 // every take has a few places to leave it shortly before its end, so this is never needed
   }
 
   #run(dt) {
     const d = this.film.data; this.at += dt * d.fps * d.pace * (1 + .05 * wander(this.time * .23, 5));
-    const [from, to] = this.jump; this.over = clamp((this.at - from) / d.fade, 0, 1); this.then = to + this.at - from;
-    if (this.over >= 1) { for (let i = 0; i < d.jumps.length; i++) if (Math.abs(d.jumps[i][1] - to) < 24) this.stay[i] = this.time; this.at = this.then; this.over = 0; this.#plan(); }
+    this.shown[this.at >> 3] = this.time; const [from, to] = this.jump; this.over = clamp((this.at - from) / d.fade, 0, 1); this.then = Math.min(to + this.at - from, d.frames - 2);
+    if (this.over >= 1) { this.at = this.then; this.over = 0; this.#plan(); }
   }
 
   #show() {
@@ -402,7 +405,7 @@ export class Fire {
 
   burst() {
     this.#crackle(6 + Math.floor(this.#random() * 7), .9);
-    this.pop = Math.min(.2, this.pop + .13);                         // the bubble of gas that burst the wood burns too
+    this.pop = Math.min(.12, this.pop + .08);                        // the bubble of gas that burst the wood burns too
   }
 
   update(dt) {
@@ -417,7 +420,7 @@ export class Fire {
     }
     if (this.film) { this.#show(); this.#shine(); }
     this.clock.uEmberFrame.value.copy(this.group.matrixWorld).invert();
-    this.haze.material.uniforms.uLevel.value = .05 * this.light.level;
+    this.haze.material.uniforms.uLevel.value = .035 * this.light.level;
     this.sides.fromArray(this.light.weights);
   }
 

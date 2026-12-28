@@ -160,7 +160,7 @@ def furnish(M):
     ph('potted_plant_04', (.22, Y1 + .13, WIN['z'][0] + .008), 0, .72, None)
     # ---- the right wall ----
     ph('GothicCommode_01', (X1 - .29, 1.60, 0), -90, 1., None, bake='map', dens=1.1); cz = 1.21
-    ph('hanging_picture_frame_02', (X1 - .02, 1.60, 1.80), -90, 1.15, 2500, ground=False, bake='map', dens=1.4)
+    without(ph('hanging_picture_frame_02', (X1 - .02, 1.60, 1.80), -90, 1.15, 2500, ground=False, bake='map', dens=1.4), 'glass')
     ph('wine_bottles_01', (X1 - .20, 1.70, cz), 0, 1., 1600, only=['burgundy']); ph('wine_bottles_01', (X1 - .28, 1.62, cz), 0, 1., 1600, only=['champagne'])
     ph('brass_goblets', (X1 - .40, 1.52, cz), 0, .55, 900, only=['goblet_01']); ph('brass_goblets', (X1 - .34, 1.44, cz), 50, .55, 900, only=['goblet_02'])
     ph('marble_bust_01', (X1 - .27, 2.0, cz), -70, .80, 6000)
