@@ -257,7 +257,7 @@ export class HearthRoom {
     };
     // the fire's film, as it comes: its numbers are no colours
     const reel = async (name) => {
-      let bm = await createImageBitmap(await (await get(`${name}.webp`)).blob(), { premultiplyAlpha: 'none', colorSpaceConversion: 'none', ...name === 'flame' && this.q.size < 1 && { resizeWidth: 2040, resizeQuality: 'high' } });
+      let bm = await createImageBitmap(await (await get(`${name}.webp`)).blob(), { premultiplyAlpha: 'none', colorSpaceConversion: 'none', ...name === 'flame' && this.q.size < 1 && { resizeWidth: 2048, resizeQuality: 'high' } });
       const t = new THREE.Texture(bm); t.flipY = t.premultiplyAlpha = t.generateMipmaps = false; t.minFilter = t.magFilter = THREE.LinearFilter; t.needsUpdate = true; return t;
     };
     const burning = Promise.all([reel('flame'), reel('flame-way'), get('flame.json').then((r) => r.json())]).then(([map, way, data]) => (step(), { map, way, data }));

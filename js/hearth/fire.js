@@ -111,10 +111,11 @@ const CARD_FRAGMENT = `
   in vec2 vAt; in vec3 vPick; in vec2 vPlace;
   layout( location = 0 ) out vec4 outColor;
   uniform sampler2D uFilm, uWay;
-  uniform vec4 uOne, uTwo, uTime;                                    // the frames before and after now, in the film and where it is going over to; time: how far between them, and how far over
+  uniform vec4 uOne, uTwo, uTime;                                    // the frames before and after now, in the film and where it is going over to; time: how far between them, how far over, and a number that is another one for every crossing
   uniform vec4 uCells;                                               // a frame's share of the picture, and the picture in texels
   uniform vec4 uCode;                                                // how brightness is written down: the most there is, the power; how far the motion picture reaches, in frames; how much lighter than its foot the most is
   uniform mat3 uPick;                                                // from the colour to the roots of the three shares
+  uniform vec4 uRise;                                                // how high the crossing has come: at its start, and how that grows (metres); how soft its edge is
   uniform float uGain, uHide, uBlue, uFoot;
   const vec3 LUMA = vec3( .299, .587, .114 );
   vec2 inside( vec2 cell, vec2 p ) { return cell + clamp( p, .008, .992 ) * uCells.xy; }
@@ -137,8 +138,12 @@ const CARD_FRAGMENT = `
     return mix( light( cells.xy, p - a * t ), light( cells.zw, p - b * s ), t );
   }
   void main() {
-    float e = between( uOne, uTime.x, vAt ) * ( 1. - uTime.z );
-    if ( uTime.z > 0. ) e += between( uTwo, uTime.y, vAt ) * uTime.z;
+    // another moment takes over from below, as fast as the gas climbs: what comes grows out of the wood, what was there rises out of the picture
+    // (in tongues, not level: the edge is uneven, each time in another way)
+    float t = uTime.z, uneven = .16 * t * ( 1. - t ) * ( sin( vPlace.x * 27. + uTime.w ) + sin( vPlace.x * 61. - uTime.w * 1.7 ) + sin( vPlace.x * 11. + uTime.w * 2.3 ) );
+    float over = t > 0. ? smoothstep( 0., 1., ( uRise.x + t * ( uRise.y + t * uRise.z ) + uneven - vPlace.y ) / uRise.w ) : 0., e = 0.;
+    if ( over < 1. ) e = between( uOne, uTime.x, vAt ) * ( 1. - over );
+    if ( over > 0. ) e += between( uTwo, uTime.y, vAt ) * over;
     e *= uGain; if ( e < .002 ) discard;
     vec3 c = glowing( e );
     c += vec3( .06, .30, 1. ) * uBlue * e / ( 1. + 9. * e * e ) * smoothstep( .26, .12, vPlace.y );                 // where the gas has only begun to burn there is no soot yet: a breath of blue
@@ -280,7 +285,7 @@ export class Fire {
     const { map, way, data: d } = this.film, geo = new THREE.BufferGeometry(), v = (value) => ({ value });
     geo.setIndex([0, 1, 2, 0, 2, 3]);
     geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, .38, 0), .7);
-    this.see = { uFilm: v(map), uWay: v(way), uOne: v(new THREE.Vector4()), uTwo: v(new THREE.Vector4()), uTime: v(new THREE.Vector4()), uFrame: v(new THREE.Vector4(...d.frame)), uSlant: v(new THREE.Vector2(...d.slant)), uTall: v(1), uGain: v(1), uFoot: v(d.foot), uHide: v(.9), uBlue: v(.05),
+    this.see = { uFilm: v(map), uWay: v(way), uOne: v(new THREE.Vector4()), uTwo: v(new THREE.Vector4()), uTime: v(new THREE.Vector4()), uFrame: v(new THREE.Vector4(...d.frame)), uSlant: v(new THREE.Vector2(...d.slant)), uTall: v(1), uGain: v(1), uFoot: v(d.foot), uHide: v(.9), uBlue: v(.05), uRise: v(new THREE.Vector4(...d.rise || [.03, .475, .475, .18])),
       uCells: v(new THREE.Vector4(1 / d.cols, 1 / d.rows, map.image.width, map.image.height)), uCode: v(new THREE.Vector4(d.peak, d.power, d.reach, d.full)), uPick: v(new THREE.Matrix3().set(...d.pick.flat())) };
     // Light adds to light. Only where the soot is so dense that the picture runs full does it also hide some of what is behind it: a wall seen through
     // two oranges would turn them pink.
@@ -342,7 +347,7 @@ export class Fire {
 
   #show() {
     const { data: d } = this.film, u = this.see, cell = (n) => [(n % d.cols) / d.cols, Math.floor(n / d.cols) / d.rows], a = Math.floor(this.at), over = this.over || 0;
-    u.uOne.value.set(...cell(a), ...cell(a + 1)); u.uTime.value.set(this.at - a, 0, over * over * (3 - 2 * over), 0);
+    u.uOne.value.set(...cell(a), ...cell(a + 1)); u.uTime.value.set(this.at - a, 0, over, this.jump[0] + this.jump[1]);
     if (over) { const b = Math.floor(this.then); u.uTwo.value.set(...cell(b), ...cell(b + 1)); u.uTime.value.y = this.then - b; }
     u.uGain.value = d.gain * (.4 + .6 * this.vigor) * (1 + .6 * this.pop); u.uTall.value = .35 + .65 * Math.sqrt(this.vigor);
   }
@@ -350,7 +355,7 @@ export class Fire {
   // The light in the room comes from the same frames, so the shadows dance with these very flames.
   #shine() {
     const { light } = this.film.data, L = this.light, s = this.see.uTime.value, read = (at) => { const n = Math.floor(at), t = at - n, a = light[n], b = light[n + 1]; return a.map((v, i) => v + (b[i] - v) * t); };
-    let now = read(this.at); if (s.z > 0) { const then = read(this.then); now = now.map((v, i) => v + (then[i] - v) * s.z); }
+    let now = read(this.at); if (s.z > 0) { const then = read(this.then), over = smooth(.05, .65, s.z); now = now.map((v, i) => v + (then[i] - v) * over); }          // most of the light comes from low down, where the crossing begins
     L.level = now[0] * (.55 + .45 * this.vigor) + this.pop; for (let i = 0; i < 3; i++) L.weights[i] = now[i + 1];
   }
 
