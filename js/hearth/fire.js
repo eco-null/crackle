@@ -172,7 +172,7 @@ const SPARK_FRAGMENT = `
   void main() {
     float d = length( vec2( vAt.x, vAt.y * .35 ) );                  // close enough to a capsule for something this small
     float s = exp( - 3.2 * vAt.x * vAt.x ) * smoothstep( 1., .55, abs( vAt.x ) ) * smoothstep( 1.6, .4, d );
-    outColor = vec4( sensor( vec3( 1., .14 + .20 * vHot, .01 + .09 * vHot * vHot ) * s * vHot * vHot * 16. ) * vShare, 0. );
+    outColor = vec4( sensor( vec3( 1., .14 + .20 * vHot, .01 + .09 * vHot * vHot ) * s * vHot * vHot * 16. ) * vShare, smoothstep( .02, .3, s ) );                     // alpha: here is something that the next frame will not find (see lens.js)
   }`;
 
 // The haze over a fire: smoke too thin to be seen, lit from below.
@@ -285,7 +285,7 @@ export class Fire {
     const { map, way, data: d } = this.film, geo = new THREE.BufferGeometry(), v = (value) => ({ value });
     geo.setIndex([0, 1, 2, 0, 2, 3]);
     geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, .38, 0), .7);
-    this.see = { uFilm: v(map), uWay: v(way), uOne: v(new THREE.Vector4()), uTwo: v(new THREE.Vector4()), uTime: v(new THREE.Vector4()), uFrame: v(new THREE.Vector4(...d.frame)), uSlant: v(new THREE.Vector2(...d.slant)), uTall: v(1), uGain: v(1), uFoot: v(d.foot), uHide: v(.9), uBlue: v(.05), uRise: v(new THREE.Vector4(...d.rise || [.03, .475, .475, .18])),
+    this.see = { uFilm: v(map), uWay: v(way), uOne: v(new THREE.Vector4()), uTwo: v(new THREE.Vector4()), uTime: v(new THREE.Vector4()), uFrame: v(new THREE.Vector4(...d.frame)), uSlant: v(new THREE.Vector2(...d.slant)), uTall: v(1), uGain: v(1), uFoot: v(d.foot), uHide: v(.9), uBlue: v(.05), uRise: v(new THREE.Vector4(...d.rise)),
       uCells: v(new THREE.Vector4(1 / d.cols, 1 / d.rows, map.image.width, map.image.height)), uCode: v(new THREE.Vector4(d.peak, d.power, d.reach, d.full)), uPick: v(new THREE.Matrix3().set(...d.pick.flat())) };
     // Light adds to light. Only where the soot is so dense that the picture runs full does it also hide some of what is behind it: a wall seen through
     // two oranges would turn them pink.
@@ -309,7 +309,7 @@ export class Fire {
     geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, .4, 0), .6);
     this.speed = new Float32Array(SPARKS * 3);
     this.life = new Float32Array(SPARKS * 2);                        // seconds left, and at birth
-    this.sparks = new THREE.Mesh(geo, glowing(SPARK_VERTEX, SPARK_FRAGMENT, { uLines: { value: 800 } }));
+    this.sparks = new THREE.Mesh(geo, glowing(SPARK_VERTEX, SPARK_FRAGMENT, { uLines: { value: 800 } })); this.sparks.material.blendDstAlpha = THREE.OneMinusSrcAlphaFactor;
     this.sparks.renderOrder = 11; this.sparks.visible = false;
     this.lines = new THREE.Vector2();
     this.next = 0;
@@ -364,9 +364,9 @@ export class Fire {
     const i = this.next, h = this.head.array, v = this.speed, a = this.#random() * 6.2832, out = .25 + this.#random() * .75;
     this.next = (i + 1) % SPARKS;
     h[i * 4] = x + (this.#random() - .5) * .03; h[i * 4 + 1] = y; h[i * 4 + 2] = z + (this.#random() - .5) * .03;
-    v[i * 3] = Math.cos(a) * out * force * .55; v[i * 3 + 1] = (.5 + this.#random()) * force; v[i * 3 + 2] = Math.sin(a) * out * force * .35;
+    v[i * 3] = Math.cos(a) * out * force * .75; v[i * 3 + 1] = (.5 + this.#random()) * force; v[i * 3 + 2] = Math.sin(a) * out * force * .45;
     this.life[i * 2] = this.life[i * 2 + 1] = .35 + this.#random() ** 2 * 1.5;
-    this.tail.array[i * 4 + 3] = .0005 + this.#random() ** 3 * .0011;
+    this.tail.array[i * 4 + 3] = .0006 + this.#random() ** 3 * .0014;
     this.sparks.visible = true;
   }
 
@@ -387,10 +387,10 @@ export class Fire {
       if (life[i * 2] <= 0) { h[k + 3] = 0; continue; }
       life[i * 2] -= dt;
       const x = h[k], y = h[k + 1], z = h[k + 2], [ax, ay, az] = this.#air(x, y, z), drag = 1 - Math.exp(-dt * 5);
-      // carried by the hot gas inside, falling where there is none, and twisting: it is a flat flake, not a ball
-      v[j] += (1.3 * ax + (.12 + .22 * ay) * wander(t * 2.7, 900 + i) - v[j]) * drag + 3.6 * wander(t * 5.3, 960 + i) * dt;
-      v[j + 1] += (1.3 * ay * (1 + .4 * wander(t * 3.1, 990 + i)) - .4 - v[j + 1]) * drag;
-      v[j + 2] += (1.3 * az + (.08 + .12 * ay) * wander(t * 2.9, 1020 + i) - v[j + 2]) * drag + 1.8 * wander(t * 5.9, 1080 + i) * dt;
+      // carried by the hot gas inside, which is faster than the air there on average, falling where there is none, and twisting: it is a flat flake, not a ball
+      v[j] += (1.4 * ax + (.12 + .22 * ay) * wander(t * 2.7, 900 + i) - v[j]) * drag + 3.6 * wander(t * 5.3, 960 + i) * dt;
+      v[j + 1] += (1.8 * ay * (1 + .4 * wander(t * 3.1, 990 + i)) - .4 - v[j + 1]) * drag;
+      v[j + 2] += (1.4 * az + (.08 + .12 * ay) * wander(t * 2.9, 1020 + i) - v[j + 2]) * drag + 1.8 * wander(t * 5.9, 1080 + i) * dt;
       h[k] = x + v[j] * dt; h[k + 1] = y + v[j + 1] * dt; h[k + 2] = z + v[j + 2] * dt;
       const shut = 1 / 75;
       b[k] = h[k] - v[j] * shut; b[k + 1] = h[k + 1] - v[j + 1] * shut; b[k + 2] = h[k + 2] - v[j + 2] * shut;
@@ -405,11 +405,11 @@ export class Fire {
 
   #crackle(sparks, force) {
     const [x, y, z] = this.vents[Math.floor(this.#random() * this.vents.length)];
-    for (let i = 0; i < sparks; i++) this.#spark(x, y, z, force * (.5 + this.#random()));
+    for (let i = 0; i < sparks; i++) this.#spark(x, y, z, force * (.25 + 1.5 * this.#random() ** 1.5));
   }
 
   burst() {
-    this.#crackle(6 + Math.floor(this.#random() * 7), .9);
+    this.#crackle(6 + Math.floor(this.#random() * 7), 1.25);
     this.pop = Math.min(.12, this.pop + .08);                        // the bubble of gas that burst the wood burns too
   }
 

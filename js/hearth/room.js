@@ -124,8 +124,8 @@ export const FRAG = `
       vec3 S = texture2D(baseS, vLm).rgb * rs * rs * 4., F = texture2D(baseF, vLm).rgb * rf * rf * 4., sway = texture2D(swayMap, vLm).rgb;
     #endif
     float flick = dot(sway, uSway) / max(.2, dot(sway, vec3(1.))) * uFire;
-    S *= uLamps; F *= flick / 3.; float full0 = dot(F, LUM);
-    float hold = pow(1. + full0 / uHold.x + dot(S, LUM) * .10, -uHold.y); F *= hold; S *= hold;                         // a hand's breadth from the flames it is a thousand times brighter than across the room: held back there, as an eye or a second exposure would
+    S *= uLamps; float rest = dot(F, LUM) / 3.; F *= flick / 3.; float full0 = dot(F, LUM);
+    float hold = pow(1. + rest / uHold.x + dot(S, LUM) * .10, -uHold.y); F *= hold; S *= hold;                         // a hand's breadth from the flames it is a thousand times brighter than across the room: held back there, as an eye or a second exposure would (measured from the fire at rest: its flicker must not hold itself back)
     vec3 at = (vP - ROOM0) / (ROOM1 - ROOM0); at.z = 1. - at.z; vec3 to = GRATE - vP; float dist = length(to);
     #ifdef RELIEF
       #ifdef SMALL

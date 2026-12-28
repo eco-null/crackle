@@ -3,7 +3,7 @@
 //
 //   solid   what stands still, once per frame, shifted by a part of a pixel each time; its distance in alpha
 //   ao      how open each spot is (GTAO), half as fine
-//   lit     both together, and over them what glows and floats: flames, candles, sparks, snow, dust
+//   lit     both together, and over them what glows and floats: flames, candles, sparks, snow, dust; alpha: 1 stays, 0 is there for this one frame (a spark)
 //   seen    through the lens: each spot spread as far as it is out of focus
 //   film    the frames before it, moved to where they would be seen from now, and this one added
 //
@@ -90,13 +90,13 @@ export class Post {
         float z = deep(textureLod(tDepth, vUv, 0.).r), own = blur(z), reach = own;
         // something nearer and softer beside this spot spreads over it
         for (int i = 0; i < 8; i++) { float a = float(i) * .7853982 + .39, d = i % 2 == 0 ? .45 : .95; float q = deep(textureLod(tDepth, vUv + vec2(cos(a), sin(a)) * d * lens.y * .55 * px, 0.).r); if (q < z) reach = max(reach, blur(q)); }
-        vec4 c = vec4(textureLod(t, vUv, 0.).rgb, 1.); if (reach < .6) { gl_FragColor = vec4(c.rgb, own); return; }
+        vec4 c = textureLod(t, vUv, 0.); float stays = c.a; c.a = 1.; if (reach < .6) { gl_FragColor = vec4(c.rgb, stays); return; }
         c *= 1. / (own * own + .7); float rot = 6.2831853 * grain(gl_FragCoord.xy, turn), step = reach / sqrt(float(TAPS)), soft = smoothstep(1.4, 3.2, step);
         for (int i = 1; i <= TAPS; i++) {
           float r = sqrt((float(i) - .5) / float(TAPS)) * reach, a = float(i) * 2.3999632 + rot; vec2 at = vUv + vec2(cos(a), sin(a)) * r * px; float q = deep(textureLod(tDepth, at, 0.).r), b = blur(q); if (q > z) b = min(b, own * 1.25);
-          float k = smoothstep(r - .9, r + .9, b) / (b * b + .7); vec3 s = mix(textureLod(t, at, 0.).rgb, textureLod(small, at, 0.).rgb, soft); c += vec4(min(s, vec3(30.)), 1.) * k;
+          float k = smoothstep(r - .9, r + .9, b) / (b * b + .7); vec4 t0 = textureLod(t, at, 0.); vec3 s = mix(t0.rgb, textureLod(small, at, 0.).rgb, soft); c += vec4(min(s, vec3(30.)), 1.) * k; if (k > .001) stays = min(stays, t0.a);
         }
-        gl_FragColor = vec4(c.rgb / c.a, own);
+        gl_FragColor = vec4(c.rgb / c.a, stays);
       }`, { ...space, t: v(this.lit.texture), small: v(this.small.texture), px: V2(), lens: V2(), turn: v(0) }, { TAPS: q.lens, TOP: '64.' });
 
     // This frame and those before it. back: from where a spot is seen now to where it was seen then
@@ -110,9 +110,9 @@ export class Post {
         float k = w.x * w0.y + w0.x * w.y + w.x * w.y + w3.x * w.y + w.x * w3.y; s /= k; return vec4(max(s.rgb, vec3(0.)), textureLod(then, uv, 0.).a);
       }
       void main() {
-        vec3 sum = vec3(0.), m1 = vec3(0.), m2 = vec3(0.); float w = 0., d = 1.; vec2 at = vec2(0.);
+        vec3 sum = vec3(0.), m1 = vec3(0.), m2 = vec3(0.); float w = 0., d = 1., stays = 1.; vec2 at = vec2(0.);
         for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
-          vec2 o = vec2(x, y); vec3 c = yc(less(textureLod(now, vUv + o * px, 0.).rgb)); m1 += c; m2 += c * c; vec2 r = o + shift / px; float k = exp(-2.2 * dot(r, r)); sum += c * k; w += k;
+          vec2 o = vec2(x, y); vec4 t = textureLod(now, vUv + o * px, 0.); vec3 c = yc(less(t.rgb)); stays = min(stays, t.a); m1 += c; m2 += c * c; vec2 r = o + shift / px; float k = exp(-2.2 * dot(r, r)); sum += c * k; w += k;
           float q = textureLod(tDepth, vUv + o * px, 0.).r; if (q < d) { d = q; at = o * px; }
         }
         sum /= w; m1 /= 9.; vec3 dev = sqrt(max(m2 / 9. - m1 * m1, vec3(0.)));
@@ -120,7 +120,8 @@ export class Post {
         float n = 0.; vec3 c = sum;
         if (fresh < .5 && all(greaterThan(was, vec2(0.))) && all(lessThan(was, vec2(1.)))) {
           vec4 o = old(was); vec3 h = yc(less(o.rgb)), e = dev * 1.2 + .002, q = (h - m1) / e; float out_ = max(abs(q.x), max(abs(q.y), abs(q.z))); if (out_ > 1.) h = m1 + (h - m1) / out_;
-          n = min(o.a, mix(most, 9., smoothstep(.2, 2., length(way)))); n *= 1. - .75 * smoothstep(1.5, 5., out_); c = mix(h, sum, 1. / (n + 1.));
+          n = min(o.a, mix(most, 9., smoothstep(.2, 2., length(way)))); n *= 1. - .75 * smoothstep(1.5, 5., out_); n *= max(stays, 0.);          // a spark is somewhere else in the next frame: averaged with what was here before, nothing would be left of it
+          c = mix(h, sum, 1. / (n + 1.));
         }
         gl_FragColor = vec4(more(rgb(c)), n + 1.);
       }`, { now: v(this.seen.texture), then: v(null), tDepth: space.tDepth, back: v(new THREE.Matrix4()), px: V2(), shift: v(this.shift), fresh: v(1), most: v(28) });
