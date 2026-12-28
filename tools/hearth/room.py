@@ -15,6 +15,7 @@ import shell
 from shell import X0, X1, Y0, Y1, H, FX, BREAST, HEARTH, OPEN_W, OPEN_H, WIN, WIN_W, DOOR, block, add, apply
 
 OUT = []
+SILL_W = -4.920                                           # how far the west sill reaches into the room
 MANTEL = 1.495                                            # top of the mantel beam
 LAMPS = []                                                # (bulb, power in watts, shade object or None)
 STEAM = []                                                # where something hot steams
@@ -263,6 +264,58 @@ def hearthside(m, sofa, chair, M):
     soft(m)
 
 
+def nestle(o, onto, at, yaw, lean, sink=.014):
+    """A cushion where its own weight takes it. at: where its lower edge is wanted, before it is pushed back. The edge lies along the whole seat, not on a corner; it slides
+    back until it leans on something, turns until it leans there with both sides; and what would then reach into seat or back is pressed flat against it."""
+    from mathutils.bvhtree import BVHTree
+    dg = bpy.context.evaluated_depsgraph_get(); T, F = [], []
+    for q in onto:
+        q.data.calc_loop_triangles(); n = len(T); T += [q.matrix_world @ v.co for v in q.data.vertices]; F += [tuple(n + i for i in t.vertices) for t in q.data.loop_triangles]
+    tree = BVHTree.FromPolygons(T, F); P = np.array([v.co for v in o.data.vertices]); wide = np.ptp(P[:, 0])
+    # the filling sinks: the lower edge, which bows upward between its corners, comes down straight
+    g = np.linspace(P[:, 0].min(), P[:, 0].max(), 25); low = P[P[:, 2] < .30 * wide]; b = np.array([low[abs(low[:, 0] - x) < wide / 22][:, 2].min() for x in g]); b = np.convolve(np.pad(b, 2, 'edge'), [.1, .2, .4, .2, .1], 'valid')
+    h = np.clip(P[:, 2] / (.45 * wide), 0, 1); P[:, 2] -= np.interp(P[:, 0], g, b) * (1 - h * h * (3 - 2 * h))
+    under = P[:, 2] < .10 * wide; side = np.sign(P[:, 0]) * (abs(P[:, 0]) > .12 * wide); up = Vector((0, 0, 1)); ray = lambda p, d, far: tree.ray_cast(Vector(p), d, far)[3]
+    def pose(turn, t):
+        M = Matrix.Rotation(math.radians(yaw + turn), 3, 'Z') @ Matrix.Rotation(math.radians(lean), 3, 'X'); return P @ np.array(M).T + t
+    def rest(turn):
+        """Down onto the seat and back against what is there, a few times over; how much farther its left side would still go than its right."""
+        t = np.array([*at, .6]); back = Vector((-math.sin(math.radians(yaw)), math.cos(math.radians(yaw)), 0))
+        for _ in range(6):
+            Q = pose(turn, t); d = np.array([.3 - (ray(q + (0, 0, .3), -up, 1.) or np.nan) for q in Q[under]]); d = d[np.isfinite(d)]; t[2] += np.percentile(d, 92) - sink            # (d: how deep a spot of the edge is in the seat)
+            Q = pose(turn, t); up_ = np.nonzero(P[:, 2] > .22 * wide)[0]; w = {i: ray(Q[i] - np.array(back) * .30, back, .9) for i in up_}; gap = {i: x - .30 for i, x in w.items() if x is not None}; t += np.array(back) * (min(gap.values()) + .010)
+        l, r = [min((x for i, x in gap.items() if side[i] == k), default=.3) for k in (-1, 1)]; return t, l - r
+    a, z = -16., 16.
+    for _ in range(7):
+        turn = (a + z) / 2; t, e = rest(turn); a, z = (a, turn) if e > 0 else (turn, z)                                    # whichever side has farther to go is turned that way
+    # the seat is not level everywhere: where the edge would still stand clear of it, it hangs down to it
+    Q = pose(turn, t); q = np.nonzero(under)[0]; over = np.array([(ray(Q[i] + (0, 0, .12), -up, .3) or .12) - .12 for i in q]); c = np.array([max(0., over[abs(P[q, 0] - x) < wide / 22].min()) for x in g]); c = np.convolve(np.pad(np.minimum(c, .06), 2, 'edge'), [.1, .2, .4, .2, .1], 'valid')
+    h = np.clip(P[:, 2] / (.45 * wide), 0, 1); Q[:, 2] -= (np.interp(P[:, 0], g, c) + .004 * (c.max() > .002)) * (1 - h * h * (3 - 2 * h))
+    back = Vector((-math.sin(math.radians(yaw)), math.cos(math.radians(yaw)), 0)); B = np.array(back); down = into = 0; E = np.array([e.vertices[:] for e in o.data.edges]); many = np.bincount(E.ravel(), minlength=len(Q))[:, None]
+    def press():
+        """What reaches into the seat goes up, what reaches into the back comes forward."""
+        D = np.zeros_like(Q)
+        for i, q in enumerate(Q):
+            if P[i, 2] < .3 * wide:
+                p, nr, _, d = tree.ray_cast(Vector(q + (0, 0, .12)), -up, .1215)
+                if p and nr.z > .5: D[i, 2] = .1215 - d; continue
+            p, nr, _, d = tree.ray_cast(Vector(q - B * .16), back, .1615)
+            if p and nr.dot(back) < -.35: D[i] -= B * (.1615 - d)
+        return D
+    D = press(); down, into = int((D[:, 2] > 0).sum()), int((np.abs(D[:, :2]).max(1) > 0).sum())
+    for _ in range(3): S = np.zeros_like(D); np.add.at(S, E[:, 0], D[E[:, 1]]); np.add.at(S, E[:, 1], D[E[:, 0]]); D = np.where(np.abs(D) > np.abs(S / many), D, .5 * D + .5 * S / many)          # the cover is one piece: what lies beside gives way with it
+    Q += D; Q += press()
+    print(f'{o.name}: turned {turn:.1f}, at {t.round(3)}, hung down {c.max() * 100:.1f} cm, sides {e * 100:.1f} cm apart, pressed flat: {down} by the seat, {into} by the back of {len(Q)}')
+    o.data.vertices.foreach_set('co', Q.astype('f4').ravel()); o.data.update(); o.matrix_world = Matrix.Identity(4); return keep([o])
+
+
+def over_sill(o, edge, z0, z1, y0, y1, gap=.007):
+    """A curtain hangs over the end of a sill, not through it: what would lie behind the sill's edge comes out before it, and the cloth above and below follows."""
+    P = np.array([v.co for v in o.data.vertices]); s = lambda t: np.clip(t, 0, 1) ** 2 * (3 - 2 * np.clip(t, 0, 1)); z = P[:, 2]
+    w = np.where(z > z1, 1 - s((z - z1 - .03) / .95), np.where(z < z0, 1 - s((z0 - .03 - z) / .60), 1.)) * s((P[:, 1] - y0) / .07 + 1) * s((y1 - P[:, 1]) / .07 + 1); d = np.maximum(0, edge + gap - P[:, 0])
+    P[:, 0] += w * (d + .25 * np.minimum(d.max() if len(d) else 0, .05)); o.data.vertices.foreach_set('co', P.astype('f4').ravel()); o.data.update(); print(f'{o.name}: {int((d * w > .001).sum())} of {len(P)} corners brought before the sill, {100 * (d * w).max():.1f} cm at most')
+
+
 def soft(m):
     """Wool, linen and velvet, as far as they are made."""
     SOFA, CHAIR, turned = (-4.36, 1.50, 0), (-1.00, 2.36, 0), dict(sofa=90, chair=-50)
@@ -272,12 +325,11 @@ def soft(m):
             for o in put(getattr(m, f)(), at, a): 'fringe' in o.name or o.data.flip_normals()                     # its right side out: the page draws no backs
     if has('cushions'):
         velvet, knit, linen, leather = m.cushions(); seat = [o for o in OUT if o.name.startswith('B0714QGC72')]; back = -4.36
-        for c, y, dx, yaw, lean in ((velvet, .92, -.10, 78, -20), (linen, 1.24, .02, 97, -26), (knit, 2.02, -.08, 104, -21)): put([c], (back + dx, y, drop((back + dx + .06, y), seat, 1.0) + .004), yaw, lean)
-        a = math.radians(turned['chair']); x, y = CHAIR[0] + .02 * math.cos(a) - .10 * math.sin(a), CHAIR[1] + .02 * math.sin(a) + .10 * math.cos(a)
-        put([leather], (x, y, drop((x, y), [o for o in OUT if o.name.startswith('B071W5V75T')], .7) + .004), turned['chair'] + 6, -16)
+        for c, y, yaw, lean in ((velvet, .97, 84, -24), (linen, 1.31, 98, -27), (knit, 2.02, 98, -23)): nestle(c, seat, (back, y), yaw, lean); seat = seat + ([c] if c is velvet else [])
+        a = math.radians(turned['chair']); nestle(leather, [o for o in OUT if o.name.startswith('B071W5V75T')], (CHAIR[0] + .02 * math.cos(a), CHAIR[1] + .02 * math.sin(a)), turned['chair'] + 4, -18)
     if has('curtain') and has('curtain_rod'):
         y0, y1 = WIN_W['y']; z = 2.52; x = X0 + .088; put(m.curtain_rod(2.78), (x, (y0 + y1) / 2, z), 90)
-        for k, y in enumerate((y0 - .13, y1 + .13)): put(m.curtain(height=z - m.RING, seed=k + 1), (x, y, .003), 90)
+        for k, y in enumerate((y0 - .13, y1 + .13)): over_sill(put(m.curtain(height=z - m.RING, seed=k + 1), (x, y, .003), 90)[0], SILL_W, .765, .815, y0 - .05, y1 + .05)
     if has('sheepskin'): put(m.sheepskin(), (-1.78, 2.70, .010), 24)
 
 

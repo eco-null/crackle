@@ -312,11 +312,26 @@ def pack(out, takes, to, gain, quality=90, pace=1.):
     data = dict(fps=FPS / 2, pace=pace, frames=N, cols=cols, rows=rows, fade=FADE, rise=[*RISE, SOFT], ends=ends, frame=FRAME, slant=[-math.tan(a), -math.tan(p) / math.cos(a)], slabs=[[CUT[0], -.162], [CUT[1], CUT[0]], [CUT[2], CUT[1]]], box=box, pick=(np.stack([HUE[:, 1] / 1.402, HUE[:, 1] * 0, HUE[:, 0] / 1.772], -1) / 1.5 / .12 ** 2).tolist(), peak=PEAK, full=FULL, foot=FOOT, power=POWER, gain=1, vents=np.round(vents, 3).tolist(), reach=reach,
         jumps=J, light=np.round(level(room), 3).tolist(), air=dict(n=[10, 12, 6], box=[-SIZE[0] / 2, 0, -Y0 - SIZE[1], SIZE[0] / 2, SIZE[2], -Y0], v=np.round(np.stack([air[0], air[2], -air[1]], -1)[:, ::-1].reshape(-1), 2).tolist()))
     r5 = lambda o: round(o, 5) if isinstance(o, float) else [r5(q) for q in o] if isinstance(o, (list, tuple)) else {k: r5(q) for k, q in o.items()} if isinstance(o, dict) else o
-    json.dump(r5(data), open(os.path.join(to, 'flame.json'), 'w'), separators=(',', ':')); print({f: os.path.getsize(os.path.join(to, f)) for f in os.listdir(to)}, 'reach', reach, 'jumps', len(J), 'atlas', A.shape); return A, B, C
+    json.dump(r5(data), open(os.path.join(to, 'flame.json'), 'w'), separators=(',', ':')); print({f: os.path.getsize(os.path.join(to, f)) for f in os.listdir(to)}, 'reach', reach, 'jumps', len(J), 'atlas', A.shape); shine(to); return A, B, C
+
+
+def shine(to, slow=.70, quick=1.9):
+    """The light the room gets, frame by frame, read from the very picture that is shown (as the page reads it): how much of it all the flames give, and how much of that comes from the left,
+    the middle and the right. A flame's light trembles less than its shape, and a camera's curve takes half of that away again: what changes within a third of a second counts more than what
+    comes and goes slowly."""
+    from PIL import Image
+    Image.MAX_IMAGE_PIXELS = None; f = os.path.join(to, 'flame.json'); d = json.load(open(f)); a = np.asarray(Image.open(os.path.join(to, 'flame.webp')).convert('RGB')).astype('f4') / 255; H, W = a.shape[0] // d['rows'], a.shape[1] // d['cols']; E = []
+    for n in range(d['frames']):
+        r, c = divmod(n, d['cols']); y = a[r * H:(r + 1) * H, c * W:(c + 1) * W] @ np.array([.299, .587, .114], 'f4'); e = np.clip((y - d['foot']) / d['full'], 0, None); e = np.where(e < .02, 0, e) ** d['power'] * d['peak']; x = np.linspace(d['frame'][0], d['frame'][2], W) / .16; b = e.sum(0)
+        E.append([b @ np.clip(-x, 0, 1), b @ np.clip(1 - abs(x), 0, 1), b @ np.clip(x, 0, 1)])
+    E = np.array(E); start = [0, *d['ends'][:-1]]; soft = lambda q, s: np.concatenate([ndi.gaussian_filter1d(q[i:j], s, axis=0, mode='nearest') for i, j in zip(start, d['ends'])])
+    x = E.sum(1) / E.sum(1).mean(); low = soft(x, d['fps'] * .3); L = np.clip(1 + slow * (low - 1) + quick * (x - low), .35, 2.2); L /= L.mean(); y = np.clip(soft(E / E.mean(0), .8), .1, 3) ** .6; y /= y.sum(1, keepdims=True)
+    d['light'] = np.round(np.concatenate([L[:, None], y], 1), 3).tolist(); json.dump(d, open(f, 'w'), separators=(',', ':')); print('light', np.percentile(L, [0, 10, 50, 90, 100]).round(2), 'from one frame to the next', abs(np.diff(L)).mean().round(3), 'shares', y.min(0).round(2), y.max(0).round(2)); return L
 
 
 if __name__ == '__main__':
     what, a = sys.argv[1], sys.argv[2:]
+    if what == 'shine': shine(a[0])
     if what == 'wood': wood(*a)
     if what == 'burn': burn(a[0], a[1], float(a[2]), float(a[3]), **{k: (int if k in ('sub', 'threads', 'take') else float)(v) for k, v in (q.split('=') for q in a[4:])})
     if what == 'shoot': shoot(a[0], a[1], float(a[2]), *map(int, a[3:]))

@@ -1098,7 +1098,7 @@ function buildSheets() {
   $('#o-side').addEventListener('change', (e) => setSide(e.target.checked));
   bind('#o-glow', 'glow', () => { body.classList.toggle('glow', prefs.glow && !!tt.albumColor); rebake(true); });
   $('#o-blur').value = prefs.blur;
-  $('#o-blur').addEventListener('input', (e) => { prefs.blur = +e.target.value; save(); document.documentElement.style.setProperty('--blur', `${prefs.blur}px`); tt.softness = prefs.blur * .0025; rebake(false, 120); });
+  $('#o-blur').addEventListener('input', (e) => { prefs.blur = +e.target.value; save(); document.documentElement.style.setProperty('--blur', `${prefs.blur}px`); tt.softness = prefs.blur * .0025; tt.touch(); rebake(false, 120); });
 
   $('#sp-redirect').textContent = spotify.redirectUri;
   $('#sp-client').value = spotify.clientId;

@@ -78,6 +78,7 @@ function noise() {
 }
 
 // ---------- shaders ----------
+const FAR = 'vec4 far() { float w = min( max( outColor.r, max( outColor.g, outColor.b ) ), 1. ) + .3 * outColor.a; return vec4( w / gl_FragCoord.w, w, 0., 0. ); }';
 const AGE = 1000;                                                    // seconds after which the shaders' clock starts over: every rate below is a multiple of 1 / AGE tiles a second, so nobody
                                                                      // notices, and after an evening of music the numbers are as fine as at the start
 
@@ -109,7 +110,7 @@ const CARD_VERTEX = `
 const CARD_FRAGMENT = `
   precision highp float; precision highp sampler2D;${SENSOR}
   in vec2 vAt; in vec3 vPick; in vec2 vPlace;
-  layout( location = 0 ) out vec4 outColor;
+  layout( location = 0 ) out vec4 outColor; layout( location = 1 ) out vec4 outFar; ${FAR}
   uniform sampler2D uFilm, uWay;
   uniform vec4 uOne, uTwo, uTime;                                    // the frames before and after now, in the film and where it is going over to; time: how far between them, how far over, and a number that is another one for every crossing
   uniform vec4 uCells;                                               // a frame's share of the picture, and the picture in texels
@@ -147,7 +148,7 @@ const CARD_FRAGMENT = `
     e *= uGain; if ( e < .002 ) discard;
     vec3 c = glowing( e );
     c += vec3( .06, .30, 1. ) * uBlue * e / ( 1. + 9. * e * e ) * smoothstep( .26, .12, vPlace.y );                 // where the gas has only begun to burn there is no soot yet: a breath of blue
-    outColor = vec4( sensor( c ), uHide * ( 1. - exp( - .22 * e ) ) );
+    outColor = vec4( sensor( c ), uHide * ( 1. - exp( - .22 * e ) ) ); outFar = far();
   }`;
 
 // A spark is a line as long as its way during one exposure, never thinner than a pixel: what it lacks in width it loses in light.
@@ -168,11 +169,11 @@ const SPARK_VERTEX = `
   }`;
 const SPARK_FRAGMENT = `
   precision highp float;
-  in vec2 vAt; in float vHot, vShare; layout( location = 0 ) out vec4 outColor;${SENSOR}
+  in vec2 vAt; in float vHot, vShare; layout( location = 0 ) out vec4 outColor; layout( location = 1 ) out vec4 outFar; ${FAR}${SENSOR}
   void main() {
     float d = length( vec2( vAt.x, vAt.y * .35 ) );                  // close enough to a capsule for something this small
     float s = exp( - 3.2 * vAt.x * vAt.x ) * smoothstep( 1., .55, abs( vAt.x ) ) * smoothstep( 1.6, .4, d );
-    outColor = vec4( sensor( vec3( 1., .14 + .20 * vHot, .01 + .09 * vHot * vHot ) * s * vHot * vHot * 16. ) * vShare, smoothstep( .02, .3, s ) );                     // alpha: here is something that the next frame will not find (see lens.js)
+    outColor = vec4( sensor( vec3( 1., .14 + .20 * vHot, .01 + .09 * vHot * vHot ) * s * vHot * vHot * 16. ) * vShare, 0. ); outFar = far();
   }`;
 
 // The haze over a fire: smoke too thin to be seen, lit from below.
@@ -186,13 +187,13 @@ const HAZE_VERTEX = `
   }`;
 const HAZE_FRAGMENT = `
   precision highp float; precision highp sampler2D;
-  in vec2 vAt; layout( location = 0 ) out vec4 outColor;
+  in vec2 vAt; layout( location = 0 ) out vec4 outColor; layout( location = 1 ) out vec4 outFar; ${FAR}
   uniform sampler2D uNoise; uniform float uTime, uLevel; uniform vec3 uSides;${UNSEEN}
   void main() {
     float d = dot( vAt, vAt ), side = mix( uSides.y, vAt.x < 0. ? uSides.x : uSides.z, min( 1., abs( vAt.x ) * 1.6 ) ) * 3.;
     float wisp = texture( uNoise, vec2( vAt.x * .55, vAt.y * .30 - uTime * .16 ) ).z * texture( uNoise, vec2( vAt.x * .9 + .3, vAt.y * .42 - uTime * .23 ) ).w * 4.;
     float v = exp( - 4.2 * d ) * ( 1. - smoothstep( .6, 1., d ) ) * mix( .75 + .25 * wisp, wisp, smoothstep( -.1, .8, vAt.y ) * .8 );
-    outColor = vec4( unseen( vec3( 1., .36, .075 ) * v * uLevel * mix( 1., side, .5 ) ), 0. );
+    outColor = vec4( unseen( vec3( 1., .36, .075 ) * v * uLevel * mix( 1., side, .5 ) ), 0. ); outFar = far();
   }`;
 
 // Coals. The mask says where there is fire in them; how hot it is changes from place to place and slowly in time, as the
@@ -234,7 +235,7 @@ const CANDLE_VERTEX = `
   }`;
 const CANDLE_FRAGMENT = `
   precision highp float;${SENSOR}
-  in vec2 vAt; in vec4 vLife; layout( location = 0 ) out vec4 outColor;
+  in vec2 vAt; in vec4 vLife; layout( location = 0 ) out vec4 outColor; layout( location = 1 ) out vec4 outFar; ${FAR}
   void main() {
     float y = ( vAt.y + .16 ) / ( 1.16 * vLife.y ), up = clamp( y, 0., 1. );
     float x = vAt.x - vLife.x * up * up;
@@ -249,13 +250,13 @@ const CANDLE_FRAGMENT = `
     c += unseen( vec3( .012, .042, .20 ) * cup );
     vec2 h = vec2( vAt.x, vAt.y - .45 ); float d = dot( h, h );
     c += unseen( vec3( 1., .37, .075 ) * ( .10 * exp( - 5. * d ) + .030 * exp( - 1.3 * d ) ) * ( 1. - smoothstep( 3.2, 6., d ) ) * vLife.z );
-    outColor = vec4( c, 0. );
+    outColor = vec4( c, 0. ); outFar = far();
   }`;
 
-// light on top of what is there
+// Light on top of what is there. Alpha: how much of it that hides. Beside its colour each says how far away it is (outFar: the distance times how much light, and how much), for the lens (see air in lens.js).
 const glowing = (vertexShader, fragmentShader, uniforms) => new THREE.RawShaderMaterial({
   glslVersion: THREE.GLSL3, vertexShader, fragmentShader, uniforms, transparent: true, depthWrite: false, side: THREE.DoubleSide, toneMapped: false,
-  blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor, blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
+  blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor, blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneMinusSrcAlphaFactor,
 });
 const QUAD = [-.5, -.5, 0, .5, -.5, 0, .5, .5, 0, -.5, .5, 0];
 
@@ -309,7 +310,7 @@ export class Fire {
     geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, .4, 0), .6);
     this.speed = new Float32Array(SPARKS * 3);
     this.life = new Float32Array(SPARKS * 2);                        // seconds left, and at birth
-    this.sparks = new THREE.Mesh(geo, glowing(SPARK_VERTEX, SPARK_FRAGMENT, { uLines: { value: 800 } })); this.sparks.material.blendDstAlpha = THREE.OneMinusSrcAlphaFactor;
+    this.sparks = new THREE.Mesh(geo, glowing(SPARK_VERTEX, SPARK_FRAGMENT, { uLines: { value: 800 } }));
     this.sparks.renderOrder = 11; this.sparks.visible = false;
     this.lines = new THREE.Vector2();
     this.next = 0;

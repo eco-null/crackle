@@ -2130,7 +2130,7 @@ export class Turntable {
       const room = this.liveComing = new HearthRoom(this.renderer, { quality: this.tier, calm: () => reduceMotion.matches, frugal: matchMedia('(pointer: coarse)').matches || navigator.deviceMemory <= 4 }), awaited = () => this.liveComing === room;
       return room.load((part) => { if (awaited()) this.onLive?.(part); }).then(() => {
         if (!awaited()) { room.dispose(); return; }
-        this.live = room; room.id = id; room.setQuality(this.tier); this.focus = 0; this.liveComing = null; this.liveLit = false; this.onLive?.(1); this.touch();
+        this.live = room; room.id = id; room.setQuality(this.tier); this.finer(); this.focus = 0; this.liveComing = null; this.liveLit = false; this.onLive?.(1); this.touch();
       }, (e) => { room.dispose(); if (awaited()) { this.liveComing = null; throw e; } });
     }).catch((e) => { console.warn('the room stays a photo:', e); if (this.liveId === id) this.onLive?.(null); });
   }
@@ -2138,7 +2138,7 @@ export class Turntable {
   stepLive(dt, calm) {
     const L = this.live, to = L && this.liveId ? 1 : 0;
     this.liveIn = calm ? to : Math.max(0, Math.min(1, this.liveIn + (to ? dt / 1.4 : -dt / 1.1)));
-    if (L && !this.liveId && !this.liveIn) { L.dispose(); this.live = null; }
+    if (L && !this.liveId && !this.liveIn) { L.dispose(); this.live = null; this.finer(); }
     const k = (a, b) => approach(a, b, 7, dt), o = this.gaze, roam = L && this.liveIn && this.awayOn;
     if (!roam) { o.y1 = o.p1 = 0; if (Math.abs(o.yaw) > Math.PI) o.yaw -= Math.sign(o.yaw) * 2 * Math.PI; }          // back the short way round
     o.yaw = calm ? o.y1 : k(o.yaw, o.y1); o.pitch = calm ? o.p1 : k(o.pitch, o.p1);
@@ -2206,10 +2206,14 @@ export class Turntable {
     this.onTier?.(name);
   }
 
+  // a live room comes or goes: as fine as it needs
+  finer() { if ((this.T.over || 0) > 1.2 && (window.devicePixelRatio || 1) < this.T.over) this.resizePixels(); }
+
   // pixel ratio from the tier and the governor's scale; sharpening follows how far below the screen it is
   resizePixels() {
     const dpr = window.devicePixelRatio || 1;
-    const pr = Math.max(.6, Math.min(Math.max(dpr, this.T.over || 0), this.T.dpr) * SCALES[this.scaleIx]);
+    // (a live room's frames are gathered, each a little beside the last: that smooths an edge better than more pixels do)
+    const pr = Math.max(.6, Math.min(Math.max(dpr, this.live ? Math.min(1.2, this.T.over || 0) : this.T.over || 0), this.T.dpr) * SCALES[this.scaleIx]);
     this.renderer.setPixelRatio(pr);
     this.sharpenAmount = Math.min(1, Math.max(0, 1 - pr / dpr) * 1.8);
     this.resize();
@@ -2457,7 +2461,7 @@ export class Turntable {
     // three quarters are the fire's, from above two fifths, from the lamp's side a tenth.
     const real = this.live && this.liveIn, beat = r.flicker * (real ? this.live.level * this.live.flicker - 1 : .05 * Math.sin(ts * 7.3) + .035 * Math.sin(ts * 12.9 + 1.7) + .03 * Math.sin(ts * 2.3 + .4));
     const fl = 1 + beat * (real ? .1 : 1), sky = 1 + beat * (real ? .6 : .5);
-    this.glow = real ? sky : fl;
+    this.glow = real ? sky : fl; const all = 1 + beat * .4; this.brighter = real ? Math.max(.5, Math.min(2, all / (this.allWas || all))) : 1; this.allWas = all;           // (how much brighter than a frame ago: see gather in lens.js)
     this.key.color.copy(r.key); this.key.intensity = r.keyI * fl; this.key.position.lerpVectors(r.keyNear, r.keyPos, this.away || 0);
     const at = this.key.position; this.floorShadow.position.x = -4.4 * at.x / at.y; this.floorShadow.position.z = -2.6 * at.z / at.y;   // away from the light
     this.sun.color.copy(r.sun); this.sun.intensity = r.sunI; this.sun.position.copy(r.sunPos);
@@ -3824,9 +3828,9 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
     this.drewLast = false;
     this.held = (this.held || 0) + dt;
     // Frame pacing: draw on every n-th refresh so frames arrive evenly on 50, 60, 120 or 144 Hz screens.
-    // Moving: up to the tier's ceiling (60, or 30 on the light tier); still: half of that.
+    // Moving: up to the tier's ceiling (60, or 30 on the light tier); still: half of that, unless a fire burns in the room, which moves all the time.
     const hz = this.refreshHz || 60;
-    const want = this.busy ? this.T.fps : Math.min(30, this.T.fps / 2);
+    const want = this.busy || this.burning ? this.T.fps : Math.min(30, this.T.fps / 2);
     const every = Math.max(1, Math.round(hz / want - .1));
     this.tick = (this.tick || 0) + 1;
     if (this.tick < every) return;
@@ -3948,7 +3952,7 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
         if (ao) { this.stand.visible = true; this.ao.render(r); this.stand.visible = false; this.stats.ao++; }
         this.ground.visible = ground;
         const M = cam.matrixWorldInverse, c = this.discAt ||= new THREE.Vector3(), up = this.discUp ||= new THREE.Vector3(); c.set(C.x, REC_TOP, C.z).applyMatrix4(M); up.set(0, 1, 0).transformDirection(M);
-        L.render(cam, lens, { color: this.sceneRT.texture, depth: this.sceneRT.depthTexture, shade: this.ao.pdRenderTarget.texture, shadeTo: this.aoShot.to, spin: Math.min(1, this.platterVel / 60), disc: [c.x, c.y, c.z, 15], axis: [up.x, up.y, up.z] });
+        L.render(cam, lens, { color: this.sceneRT.texture, depth: this.sceneRT.depthTexture, shade: this.ao.pdRenderTarget.texture, shadeTo: this.aoShot.to, brighter: this.brighter, spin: Math.min(1, this.platterVel / 60), disc: [c.x, c.y, c.z, 15], axis: [up.x, up.y, up.z] });
         u.tRoom.value = L.post.picture; u.tBloom.value = L.post.bloom; u.tDeck.value = this.sceneRT.texture;
         this.sharpen.material.uniforms.amount.value = this.sharpenAmount;
         r.setRenderTarget(target); this.finish.render(r);
@@ -3985,17 +3989,18 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
     const nose = smooth(Math.max(0, Math.min(1, (this.zoom - 1.15) / 1.4))) * near, deck = -(this.stood ||= new THREE.Vector3()).set(-4, 5, 3).applyMatrix4(cam.matrixWorldInverse).z, home = deck + (-tip.z - deck) * nose;
     const about = this.away > .9 && (this.looking > .02 || (joined && Math.abs(this.roomZoom - 1) > .04)), tap = this.away > .9 && this.tapAt;
     if (about || tap) { const at = tap ? tap : null; P.gauge(at ? at.x : .5, at ? at.y : .5, at ? .03 : .08); }
-    const to = (about || tap) && P.away ? P.away : home;
+    const seen = P.away > 800 ? L.pane(cam, tap || null) : P.away, to = (about || tap) && seen ? seen : home;           // (a window in the middle of the picture: its frame, not the wood behind the house)
     if (!this.focus || reduceMotion.matches) { if (this.focus && Math.abs(Math.log(to / this.focus)) > .01) this.touch(); this.focus = to; this.pull = 0; }
     else {
       // a spring just short of overshooting, in stops rather than centimetres: near things need a longer turn of the ring
       const x = Math.log(this.focus / to), w = 7.5; for (let left = Math.min(dt, .1); left > 1e-5;) { const s = Math.min(left, .012), v = this.pull || 0, y = Math.log(this.focus / to); this.pull = v + (-w * w * y - 1.9 * w * v) * s; this.focus *= Math.exp(this.pull * s); left -= s; }
       if (Math.abs(x) < 1e-4) this.pull = 0;
     }
-    const soft = (this.softness ?? .036) / .036, half = Math.tan(cam.fov * Math.PI / 360) / (cam.zoom || 1), wide = .8 * soft;
-    const far = wide / (2 * this.focus * half), blur = far + (Math.max(.036 * soft, LENS * nose) - far) * near;
-    const on = Math.exp(-((Math.log(this.focus / home) / .3) ** 2));                               // focused on the deck: all of it
-    return { at: this.focus, blur, slack: .035 + .17 * (1 - nose) * on };
+    // How far out of focus the farthest things are, over the picture's height (the Blur slider sets it, down to a lens that shows everything sharp): a fast lens. A real one of one opening would show it at the deck and hardly ever across the room; whoever
+    // films a room like this one takes a longer lens for what is farther off, and the wall behind the chair is soft again. The deck itself passes for sharp as a whole.
+    const soft = ((this.softness ?? .02) / .02) ** .8, on = Math.exp(-((Math.log(this.focus / home) / .3) ** 2)), far = .050 * soft * (cam.zoom || 1) ** .25, blur = far + (Math.max(.028, LENS * nose) * soft - far) * near * on;
+    const slack = .032 + .16 * (1 - nose) * on; this.haze = Math.max(0, Math.abs(1 - this.focus / home) - slack) * blur;                  // how soft the deck is now
+    return { at: this.focus, blur, slack };
   }
 
   // The finished picture onto the screen, sharpened where it was drawn coarser than that, and the lamp's beam over it. A
@@ -4138,6 +4143,7 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
     };
     this.stepLive(dt, calm);
     this.stepRig(dt, calm);
+    this.burning = !!this.live && this.liveIn > 0 && !calm;
     if (this.live && this.liveIn && (!calm || this.liveIn < 1)) { this.lively = true; this.liveLate = (this.liveLate || 0) + dt; }
     // stylus lamp: pops up on a spring, swings to the needle, then the filament warms up
     this.lampUp = Math.max(0, Math.min(1.08, spring('lampVel', this.lampUp ?? 1, this.lamp ? 1 : 0, 70)));
@@ -4166,8 +4172,9 @@ uniform sampler2D uProfile, uDetail;${MIRROR_GLSL}`)
       this.beam.position.copy(lens);
       this.beam.scale.set(rad, rad, L);
       this.beam.lookAt(aim);
-      this.beamMat.uniforms.uStrength.value = warm * .115 * (1 - .8 * day);
-      this.dustMat.uniforms.uStrength.value = warm * .9 * (1 - .6 * day);
+      const clear = this.live && this.liveIn ? 1 - .9 * smooth(Math.max(0, Math.min(1, (this.haze || 0) / .012))) : 1;          // drawn over the picture, not through its lens: with the deck out of focus nobody would see a speck
+      this.beamMat.uniforms.uStrength.value = warm * .115 * (1 - .8 * day) * (.4 + .6 * clear);
+      this.dustMat.uniforms.uStrength.value = warm * .9 * (1 - .6 * day) * clear;
       // specks belong to the deck, not the screen: finer on a phone's small one, a little larger up close or on a 4K screen
       const cam = this.camera, k = this.renderer.domElement.height / (48 * cam.position.distanceTo(this.camTarget || aim) * Math.tan(cam.fov * Math.PI / 360));
       this.dustMat.uniforms.uPx.value = k < 1 ? Math.max(.6, k) : Math.sqrt(k);

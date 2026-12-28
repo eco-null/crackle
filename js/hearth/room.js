@@ -15,7 +15,7 @@ import { Post } from './lens.js';
 import { CURVE } from './film.js';
 
 export const TABLE = .74;                                     // the console the deck stands on
-const HERE = new URL('../../assets/hearth/', import.meta.url).href, VERSION = '9534042a';      // written by tools/hearth/pack.py: a new room, a new address
+const HERE = new URL('../../assets/hearth/', import.meta.url).href, VERSION = '37d40337';      // written by tools/hearth/pack.py: a new room, a new address
 const GRATE = new THREE.Vector3(-2.4, .36, -3.955);           // middle of the firebox floor
 const PROBE = new THREE.Vector3(-1.7, 1.25, -1.1), DESK = new THREE.Vector3(-.1, .98, .02);            // where the reflections are taken: the room's, and the console's for what stands on it
 const LO = new THREE.Vector3(-5, 0, -4.2), HI = new THREE.Vector3(2, 2.9, 2.4);
@@ -27,7 +27,7 @@ const FLAME = .32;                                            // height of the f
 export const VERT = `
   uniform vec3 uLo; uniform float uSpan, uUv; varying vec3 vP, vN; varying vec2 vUv;
   #ifdef SMALL
-    attribute vec3 la, lb; varying vec3 vS, vF, vSway;
+    attribute vec3 la, lb; centroid varying vec3 vS, vF, vSway;
     vec3 light(vec4 b) { b /= 255.; return b.rgb * b.rgb * b.a * b.a * 16.; }
   #else
     attribute vec2 lm; varying vec2 vLm;
@@ -50,7 +50,7 @@ const COMMON = `
 
 export const FRAG = `
   precision highp sampler3D; ${COMMON}
-  uniform vec3 uEye, uColor, uSway, uEmit; uniform float uFire, uLamps, uRough, uMetal, uBump, uGlow, uCoat, uShine, uSpec, uTaking, uCut; uniform vec2 uBakes, uHold;
+  uniform vec3 uEye, uColor, uSway, uSwayWas, uEmit; uniform float uFire, uFireWas, uLamps, uRough, uMetal, uBump, uGlow, uCoat, uShine, uSpec, uTaking; uniform vec2 uBakes, uHold;
   uniform sampler2D map, relief, metalMap, emitMap, lightS, baseS, lightF, baseF, swayMap; uniform samplerCube shine, shineDesk;
   #ifdef SMALL
     uniform sampler3D fromS, fromF;
@@ -69,7 +69,7 @@ export const FRAG = `
     }
   #endif
   #ifdef SMALL
-    varying vec3 vS, vF, vSway;
+    centroid varying vec3 vS, vF, vSway;             // (at the rim of a thin triangle the middle of a pixel lies beside it, and light read there is light nobody measured: below nothing, or a spark)
   #else
     varying vec2 vLm;
   #endif
@@ -105,7 +105,6 @@ export const FRAG = `
   #endif
 
   void main() {
-    if (vP.y < uCut) discard;
     vec4 base = vec4(uColor, 1.);
     #ifdef MAP
       base *= texture2D(map, vUv, FINER);
@@ -150,7 +149,7 @@ export const FRAG = `
       vec3 rs = texture2D(lightS, vLm).rgb, rf = texture2D(lightF, vLm).rgb;
       vec3 S = texture2D(baseS, vLm).rgb * rs * rs * 4., F = texture2D(baseF, vLm).rgb * rf * rf * 4., sway = texture2D(swayMap, vLm).rgb;
     #endif
-    float flick = dot(sway, uSway) / max(.2, dot(sway, vec3(1.))) * uFire;
+    float all3 = max(.2, dot(sway, vec3(1.))), flick = dot(sway, uSway) / all3 * uFire;
     S *= uLamps; float rest = dot(F, LUM) / 3.; F *= flick / 3.; float full0 = dot(F, LUM);
     float hold = pow(1. + rest / uHold.x + dot(S, LUM) * .10, -uHold.y); F *= hold; S *= hold;                         // a hand's breadth from the flames it is a thousand times brighter than across the room: held back there, as an eye or a second exposure would (measured from the fire at rest: its flicker must not hold itself back)
     vec3 at = (vP - ROOM0) / (ROOM1 - ROOM0); at.z = 1. - at.z; vec3 to = GRATE - vP; float dist = length(to);
@@ -158,11 +157,16 @@ export const FRAG = `
       #ifdef SMALL
         vec3 ds = (texture(fromS, at.xzy).rgb * 255. - 128.) * (3. / 127.), df = (texture(fromF, at.xzy).rgb * 255. - 128.) * (3. / 127.);
         df = mix(df, to / dist * 1.35, smoothstep(1.7, .55, dist) * smoothstep(-.12, .12, dot(g, to) / dist));                 // close by, the fire itself is where it comes from
-        S *= turned(ds, n, g); F *= turned(df, n, g);
+        #ifndef SHADE
+          S *= turned(ds, n, g);                      // (a lampshade shines by itself, whichever way its threads look)
+        #endif
+        F *= turned(df, n, g);
       #else
         S *= leant(texture2D(wayS, vLm).rgb, n, g); F *= leant(texture2D(wayF, vLm).rgb, n, g);
       #endif
     #endif
+    // how much brighter this spot is than it was a frame ago, for the film (see gather in lens.js)
+    float fire = dot(F, LUM), told = ((dot(S, LUM) + fire + 1e-5) / (dot(S, LUM) + fire * dot(sway, uSwayWas) / all3 * uFireWas / max(flick, 1e-3) + 1e-5));
     vec3 albedo = base.rgb * (1. - metal), L = albedo * (S + F);
     // ---- gloss
     vec3 f0 = mix(vec3(.04), base.rgb, metal); float nv = clamp(dot(n, V), .02, 1.);
@@ -198,18 +202,21 @@ export const FRAG = `
       #ifdef COAT
         float cf = uCoat * (.04 + .96 * pow(1. - max(0., dot(g, V)), 5.)); vec3 cr = reflect(-V, g); L = L * (1. - cf) + glossy(cr, .7) * cf * open;
       #endif
+      #ifdef MIRROR
+        if (dot(spec, LUM) > .12 * dot(L + spec, LUM)) told = 5. + 3. * dot(spec, LUM) / dot(L + spec, LUM);                 // the flames in it move by themselves: five and more says so
+      #endif
       L += spec * smoothstep(.36, .9, dist);                          // in the fire itself the room's reflections, taken from its middle, mean nothing
     } else if (uTaking < 1.5) L = (albedo + f0 * .6) * (uBakes.x * S + uBakes.y * F);                 // for its own reflections: matt, and only the light asked for
     #ifdef GLASS
-      if (uTaking < .5) L = looking(S + F);
+      if (uTaking < .5) { L = looking(S + F); told = 9.; }
     #endif
     #ifdef EMBER
-      L += ember(vP - vec3(GRATE.x, ${GRATE.y.toFixed(3)}, GRATE.z), texture2D(glowMap, vUv).r, uEmberTime) * uGlow * uFire * (uTaking > .5 ? uBakes.y : 1.);
+      L += ember(vP - vec3(GRATE.x, ${GRATE.y.toFixed(3)}, GRATE.z), texture2D(glowMap, vUv).r, uEmberTime) * uGlow * uFire * (uTaking > .5 ? uBakes.y : 1.); if (texture2D(glowMap, vUv).r > .06) told = 5.;
     #endif
     #ifdef SHINING
       L += texture2D(emitMap, vUv).rgb * uGlow;
     #endif
-    gl_FragColor = vec4(min(L + uEmit, vec3(24.)), uTaking > 1.5 ? vP.y - ${TABLE} : 1. / gl_FragCoord.w);
+    gl_FragColor = vec4(clamp(L + uEmit, 0., 24.), uTaking > 1.5 ? vP.y - ${TABLE} : told);
   }`;
 
 // ---------- small tools ----------
@@ -251,6 +258,25 @@ const LEVELS = {
 };
 
 // ---------- the room ----------
+// A mesh that reaches across the room, cut into pieces of a step's width: what is out of the picture need not be drawn. They share its points; the first piece stays in it.
+function pieces(mesh, step, lo, span) {
+  const g = mesh.geometry, { min, max } = g.boundingBox, I = g.index.array, A = g.attributes.position, n = I.length / 3, nx = Math.ceil((max.x - min.x) / step), nz = Math.ceil((max.z - min.z) / step); if (n < 600 || nx * nz < 2) return [];
+  const cells = new Map(), P = A.data.array, S = A.data.stride, O = A.offset, U = span / 65535;
+  for (let t = 0; t < n; t++) {
+    const a = I[t * 3] * S + O, b = I[t * 3 + 1] * S + O, c = I[t * 3 + 2] * S + O, x = (P[a] + P[b] + P[c]) / 3 * U + lo[0], z = (P[a + 2] + P[b + 2] + P[c + 2]) / 3 * U + lo[2], k = Math.min(nx - 1, Math.max(0, Math.floor((x - min.x) / step))) * nz + Math.min(nz - 1, Math.max(0, Math.floor((z - min.z) / step)));
+    let q = cells.get(k); if (!q) cells.set(k, q = { list: [], box: new THREE.Box3() }); q.list.push(I[t * 3], I[t * 3 + 1], I[t * 3 + 2]);
+    for (const o of [a, b, c]) { const { min: l, max: h } = q.box, X = P[o] * U + lo[0], Y = P[o + 1] * U + lo[1], Z = P[o + 2] * U + lo[2]; if (X < l.x) l.x = X; if (X > h.x) h.x = X; if (Y < l.y) l.y = Y; if (Y > h.y) h.y = Y; if (Z < l.z) l.z = Z; if (Z > h.z) h.z = Z; }
+  }
+  if (cells.size < 2) return [];
+  const all = new I.constructor(I.length), index = new THREE.BufferAttribute(all, 1), out = []; let at = 0;
+  for (const q of cells.values()) {
+    const first = !at, p = first ? g : new THREE.BufferGeometry(); if (!first) for (const k in g.attributes) p.setAttribute(k, g.attributes[k]);
+    all.set(q.list, at); p.setIndex(index); p.setDrawRange(at, q.list.length); p.boundingBox = q.box; p.boundingSphere = q.box.getBoundingSphere(new THREE.Sphere()); at += q.list.length;
+    if (!first) { const m = new THREE.Mesh(p, mesh.material); m.name = mesh.name; m.matrixAutoUpdate = false; out.push(m); }
+  }
+  return out;
+}
+
 export class HearthRoom {
   // frugal: a phone, whose graphics share its memory: pictures at half their size
   constructor(renderer, { quality = 'high', calm = () => false, frugal = false } = {}) {
@@ -259,7 +285,7 @@ export class HearthRoom {
     this.ready = false; this.level = 1; this.time = 0; this.all = []; this.stop = new AbortController();
     if (this.q.mirror) this.mirror = this.reflection(); this.mirrorAt = { value: new THREE.Vector4() }; this.deckSeen = { uDeck: { value: null }, uDeckTo: { value: new THREE.Matrix3() }, uDeckOn: { value: 0 } };
     const v = (x) => ({ value: x });
-    this.u = { uLo: v(new THREE.Vector3()), uSpan: v(1), uEye: v(new THREE.Vector3()), uSway: v(new THREE.Vector3(1, 1, 1)), uFire: v(1), uLamps: v(1), uTaking: v(0), uBakes: v(new THREE.Vector2(1, 1)), uSpec: v(3.2), uCut: v(-9), shine: v(null), shineDesk: v(null), fromS: v(null), fromF: v(null) };
+    this.u = { uLo: v(new THREE.Vector3()), uSpan: v(1), uEye: v(new THREE.Vector3()), uSway: v(new THREE.Vector3(1, 1, 1)), uFire: v(1), uSwayWas: v(new THREE.Vector3(1, 1, 1)), uFireWas: v(1), uLamps: v(1), uTaking: v(0), uBakes: v(new THREE.Vector2(1, 1)), uSpec: v(3.2), shine: v(null), shineDesk: v(null), fromS: v(null), fromF: v(null) };
   }
 
   // nobody waits for it any more: what is still on its way need not come
@@ -320,14 +346,21 @@ export class HearthRoom {
       if (m.kind === 'V') { g.setAttribute('la', at(3, 8, false)); g.setAttribute('lb', at(3, 11, false)); } else g.setAttribute('lm', at(2, 8, true));
       const I = new Uint32Array(idx.buffer); g.setIndex(new THREE.BufferAttribute(m.count < 65536 ? new Uint16Array(I) : I, 1));
       g.boundingBox = new THREE.Box3(new THREE.Vector3(...m.box[0]), new THREE.Vector3(...m.box[1])); g.boundingSphere = g.boundingBox.getBoundingSphere(new THREE.Sphere());
-      const mesh = new THREE.Mesh(g, this.material(head.materials[m.material], m.kind, m.uv)); mesh.name = head.materials[m.material].name; mesh.matrixAutoUpdate = false; this.solid.add(mesh);
+      const mesh = new THREE.Mesh(g, this.material(head.materials[m.material], m.kind, m.uv)); mesh.name = head.materials[m.material].name; mesh.matrixAutoUpdate = false; this.solid.add(mesh); if (!/^(library-top|looking-glass)$/.test(mesh.name)) for (const p of pieces(mesh, 1.3, head.lo, head.span)) { this.own(p.geometry); this.solid.add(p); }
     }
+    this.order();
     this.fire.group.position.copy(GRATE); this.root.add(this.fire.group);
     this.candles = new Candles(head.candles.map(([x, y, z]) => new THREE.Vector3(x, z, -y)), { height: head.candles[0]?.[3] || .026 }); this.root.add(this.candles.group);
     this.air = new Air({ maps, quality: this.q, head }); this.root.add(this.air.group);
     this.post = new Post(this.renderer, this.q);
     await this.compile(); if (this.gone) return;
     this.reflect(); step(); this.ready = true;
+  }
+
+  // What is nearest is drawn first, for what it hides then costs nothing.
+  order() {
+    const p = this.u.uEye.value, c = this.midAt ||= new THREE.Vector3();
+    for (const m of this.solid.children) { const b = m.geometry.boundingBox; m.renderOrder = Math.round((b.distanceToPoint(p) + b.getCenter(c).distanceTo(p)) * 2); }
   }
 
   // Forty programs at once would hold the page up for as long as they take: the driver gets them all, and the page goes on until they are done.
@@ -351,7 +384,7 @@ export class HearthRoom {
 
   material(m, kind, uv) {
     const T = this.maps, v = (x) => ({ value: x }), d = { FINER: '-.6' }, small = kind === 'V', k = kind.toLowerCase();
-    if (small) d.SMALL = ''; if (m.map) d.MAP = ''; if (m.relief) { d.RELIEF = ''; d.FLIPPED = '1.'; } if (m.metalMap) d.METALMAP = ''; if (m.alpha) d.CUTOUT = ''; if (m.two || m.alpha) d.TWO = ''; if (m.coat) d.COAT = ''; if (m.glowMap) d.EMBER = ''; if (m.name === 'stone') d.SOOT = ''; if (m.map && this.q.size >= 1 && GRAINED.test(m.name)) d.DETAIL = '5.3';
+    if (small) d.SMALL = ''; if (m.map) d.MAP = ''; if (m.relief) { d.RELIEF = ''; d.FLIPPED = '1.'; } if (m.metalMap) d.METALMAP = ''; if (m.alpha) d.CUTOUT = ''; if (m.two || m.alpha) d.TWO = ''; if (m.coat) d.COAT = ''; if (m.shade) d.SHADE = ''; if (m.glowMap) d.EMBER = ''; if (m.name === 'stone') d.SOOT = ''; if (m.map && this.q.size >= 1 && GRAINED.test(m.name)) d.DETAIL = '5.3';
     const u = { ...this.u, uUv: v(uv), uColor: v(new THREE.Vector3(...(m.color || [1, 1, 1]))), uRough: v(m.rough ?? .6), uMetal: v(typeof m.metal === 'number' ? m.metal : 0), uBump: v(m.bump ?? 1), uCoat: v(m.coat || 0), uShine: v(m.shade || m.alpha ? .5 : 1), uHold: v(new THREE.Vector2(...HOLD[m.name] || [6, .62])), uEmit: v(new THREE.Vector3(...(m.emit || [0, 0, 0])).multiplyScalar(m.emit_strength || 0)), map: v(T[m.map]), relief: v(T[m.relief]), metalMap: v(T[m.metalMap]) };
     if (m.emitMap) { d.SHINING = ''; Object.assign(u, { emitMap: v(T[m.emitMap]), uGlow: v(m.emit_strength || 1) }); }
     if (m.glowMap) Object.assign(u, { glowMap: v(T[m.glowMap]), uGlow: v(2.3), uEmberTime: this.fire.clock.uEmberTime });
@@ -393,19 +426,42 @@ export class HearthRoom {
   update(dt, camera) {
     const calm = this.calm(); this.time += dt;
     this.u.uEye.value.copy(camera.position); this.root.worldToLocal(this.u.uEye.value);
+    if ((this.seenFrom ||= new THREE.Vector3(9e9, 0, 0)).distanceToSquared(this.u.uEye.value) > .04) { this.seenFrom.copy(this.u.uEye.value); this.order(); }
     this.fire.update(calm ? 0 : dt); this.candles.update(calm ? 0 : dt); this.air.update(calm ? 0 : dt, this.u.uEye.value, this);
+    this.u.uFireWas.value = this.u.uFire.value; this.u.uSwayWas.value.copy(this.u.uSway.value);
     const L = this.fire.light; this.u.uFire.value = this.level * L.level; this.u.uSway.value.fromArray(L.weights).multiplyScalar(3);
+    // by how much any spot can have changed since the last frame, for the film
+    const f = this.u.uFire.value / Math.max(1e-3, this.u.uFireWas.value), k = ['x', 'y', 'z'].map((c) => f * this.u.uSway.value[c] / Math.max(1e-3, this.u.uSwayWas.value[c])); this.post.change.value.set(Math.min(1, ...k) * .998, Math.max(1, ...k) * 1.002);
   }
 
   setSize(w, h) { this.post?.setSize(w, h); if (this.mirror) { const k = this.q.mirror; this.mirror.setSize(Math.max(8, Math.round(w * this.q.scale * k)), Math.max(8, Math.round(h * this.q.scale * k))); } }
 
-  // What the console's polished top shows: the room upside down under it, from the same eye. Only what is over the wood, and matt.
+  // How far away the window is that one looks through there (or in the middle of the picture), in centimetres.
+  pane(camera, at) {
+    const R = this.ray ||= new THREE.Raycaster(), p = this.spotAt ||= new THREE.Vector3(); R.setFromCamera(p.set(at ? at.x * 2 - 1 : 0, at ? at.y * 2 - 1 : 0, 0), camera);
+    const hit = R.intersectObjects(this.air.panes, false)[0]; return hit ? -p.copy(hit.point).applyMatrix4(camera.matrixWorldInverse).z : 700;
+  }
+
+  // What the console's polished top shows: the room upside down under it, from the same eye. Only what is over the wood, and matt; drawn no farther than the wood reaches on the screen,
+  // and while the camera stands still in every second frame.
   polish(camera) {
-    const r = this.renderer, R = this.root, u = this.u, was = [R.position.y, R.scale.y], top = this.solid.children.find((m) => m.name === 'library-top'), q = this.mirrorAt.value, right = this.right ||= new THREE.Vector3();
+    const r = this.renderer, R = this.root, u = this.u, was = [R.position.y, R.scale.y], top = this.slate ||= this.solid.children.find((m) => m.name === 'library-top'), q = this.mirrorAt.value, right = this.right ||= new THREE.Vector3(), T = this.mirror;
     right.setFromMatrixColumn(camera.matrixWorld, 0); q.set(1 / (this.post.w || 1), 1 / (this.post.h || 1), right.x * this.side, right.z);
-    R.position.y = -was[0]; R.scale.y = -was[1]; R.updateMatrixWorld(true); top.visible = false; u.uCut.value = TABLE + .0006; u.uTaking.value = 2; u.uBakes.value.set(1, 1);
-    r.setRenderTarget(this.mirror); r.setClearColor(0x000000, 1); r.clear(); r.render(this.scene, camera);
-    [R.position.y, R.scale.y] = was; R.updateMatrixWorld(true); top.visible = true; u.uCut.value = -9; u.uTaking.value = 0;
+    const g = this.under ||= { cam: new THREE.PerspectiveCamera(), PV: new THREE.Matrix4(), last: new THREE.Matrix4(), p: [], n: 0, a: new THREE.Vector4(), plane: new THREE.Plane(), nv: new THREE.Matrix3() }, P = camera.projectionMatrix; g.PV.multiplyMatrices(P, camera.matrixWorldInverse);
+    if (g.PV.equals(g.last) && g.of === T && g.n++ % 2 === 0) return; if (!g.PV.equals(g.last) || g.of !== T) { g.n = 0; g.last.copy(g.PV); g.of = T; }
+    // where the wood lies in the picture: its outline, as far as it is before the eye
+    const { min, max } = top.geometry.boundingBox, cut = [Infinity, Infinity, -Infinity, -Infinity], c = [[min.x, min.z], [max.x, min.z], [max.x, max.z], [min.x, max.z]].map(([x, z]) => new THREE.Vector4(x, max.y, z, 1).applyMatrix4(top.matrixWorld).applyMatrix4(g.PV)), see = (v) => { const x = v.x / v.w, y = v.y / v.w; cut[0] = Math.min(cut[0], x); cut[1] = Math.min(cut[1], y); cut[2] = Math.max(cut[2], x); cut[3] = Math.max(cut[3], y); };
+    c.forEach((a, i) => { const b = c[(i + 1) % 4], e = 1; if (a.w > e) see(a); if ((a.w > e) !== (b.w > e)) see(g.a.copy(a).lerp(b, (e - a.w) / (b.w - a.w))); });
+    const px = (v, n, up) => Math.max(0, Math.min(n, (up ? Math.ceil : Math.floor)((v * .5 + .5) * n) + (up ? 24 : -24))), x0 = px(cut[0], T.width, 0), x1 = px(cut[2], T.width, 1), y0 = px(cut[1], T.height, 0), y1 = px(cut[3], T.height, 1);
+    if (!(x1 - x0 > 24 && y1 - y0 > 24)) return;                    // it is not in the picture
+    // the same eye, looking through that window, and what lies under the wood cut off by the near plane (after Lengyel)
+    const cam = g.cam, w = x1 - x0, h = y1 - y0; cam.matrixAutoUpdate = false; cam.matrix.copy(camera.matrixWorld); cam.matrixWorld.copy(camera.matrixWorld); cam.matrixWorldInverse.copy(camera.matrixWorldInverse); cam.matrixWorldAutoUpdate = false;
+    const M = cam.projectionMatrix.set(T.width / w, 0, 0, (T.width - x0 - x1) / w, 0, T.height / h, 0, (T.height - y0 - y1) / h, 0, 0, 1, 0, 0, 0, 0, 1).multiply(P), E = M.elements;
+    const n = g.plane; n.normal.set(0, -1, 0); n.constant = -.06; n.applyMatrix4(cam.matrixWorldInverse, g.nv.getNormalMatrix(cam.matrixWorldInverse)); const N = n.normal, x = (Math.sign(N.x) + E[8]) / E[0], y = (Math.sign(N.y) + E[9]) / E[5], k = 2 / (N.x * x + N.y * y - N.z + n.constant * (1 + E[10]) / E[14]);
+    E[2] = N.x * k; E[6] = N.y * k; E[10] = N.z * k + 1; E[14] = n.constant * k; cam.projectionMatrixInverse.copy(M).invert();
+    R.position.y = -was[0]; R.scale.y = -was[1]; R.updateMatrixWorld(true); top.visible = false; u.uTaking.value = 2; u.uBakes.value.set(1, 1);
+    T.viewport.set(x0, y0, w, h); T.scissor.set(x0, y0, w, h); T.scissorTest = true; r.setRenderTarget(T); r.setClearColor(0x000000, 1); r.clear(); r.render(this.scene, cam); T.scissorTest = false;
+    [R.position.y, R.scale.y] = was; R.updateMatrixWorld(true); top.visible = true; u.uTaking.value = 0;
   }
 
   // What the mirror on the wall shows: the room from the eye's own image behind the wall, looked at through the glass as through a window, so that every pixel of the
@@ -414,7 +470,7 @@ export class HearthRoom {
     const mesh = this.silver ||= this.solid.children.find((m) => m.name === 'looking-glass'); if (!mesh) return;
     const M = this.root.matrixWorld, g = this.through ||= { cam: new THREE.PerspectiveCamera(), eye: new THREE.Vector3(), a: new THREE.Vector3(), b: new THREE.Vector3(), sphere: new THREE.Sphere(), sight: new THREE.Frustum(), P: new THREE.Matrix4(), x: new THREE.Vector3(), y: new THREE.Vector3(0, 1, 0), z: new THREE.Vector3(), was: new THREE.Vector3(), n: 0, still: '' };
     if (!g.sight.setFromProjectionMatrix(g.P.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)).intersectsSphere(g.sphere.copy(mesh.geometry.boundingSphere).applyMatrix4(M))) { g.n = 0; return; }
-    const { low } = LEVELS, still = `${this.side} ${this.q.glass}`; if (this.q.glass === low.glass ? g.still === still : g.n++ % (this.q.glass > 700 ? 1 : 2)) return;
+    const { low } = LEVELS, still = `${this.side} ${this.q.glass}`; if (this.q.glass === low.glass ? g.still === still : g.n++ % 2) return;
     const box = mesh.geometry.boundingBox, r = this.renderer, u = this.u, cam = g.cam, e = g.eye.setFromMatrixPosition(camera.matrixWorld), a = g.a.copy(box.min).applyMatrix4(M), b = g.b.copy(box.max).applyMatrix4(M), way = -Math.sign(a.x), off = (e.x - a.x) * way; if (off < 1) return;
     g.still = still; const tall = this.q.glass, wide = Math.round(tall * Math.abs(b.z - a.z) / (b.y - a.y)); if (this.glass.height !== tall) this.glass.setSize(wide, tall);
     // behind the wall, looking into the room straight across it; its picture's edges are the glass's own
@@ -430,8 +486,8 @@ export class HearthRoom {
     const r = this.renderer, was = r.getRenderTarget(), tone = r.toneMapping, shadows = r.shadowMap.autoUpdate; r.shadowMap.autoUpdate = false; r.toneMapping = THREE.NoToneMapping;
     if (this.mirror) this.polish(camera);
     this.reflected(camera);
-    const float = [this.fire.group, this.candles.group, this.air.group], show = (solid) => { this.solid.visible = solid; for (const g of float) g.visible = !solid; r.render(this.scene, camera); };
-    this.post.run(camera, lens, { solid: () => show(true), air: () => show(false), guest }); this.solid.visible = true; for (const g of float) g.visible = true;
+    const air = this.air, sets = [[this.solid, air.back], [air.glass], [this.fire.group, this.candles.group, air.floats]], show = (n) => { sets.forEach((set, i) => { for (const g of set) g.visible = i === n; }); r.render(this.scene, camera); };
+    this.post.run(camera, lens, { solid: () => show(0), still: () => show(1), air: () => show(2), guest }); for (const g of sets.flat()) g.visible = true;
     r.toneMapping = tone; r.shadowMap.autoUpdate = shadows; r.setClearColor(0x000000, 0); r.setRenderTarget(was);
   }
 }
