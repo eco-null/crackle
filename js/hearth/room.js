@@ -12,9 +12,10 @@ import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { Fire, Candles, EMBER } from './fire.js';
 import { Air } from './air.js';
 import { Post } from './lens.js';
+import { CURVE, SEEN } from './film.js';
 
 export const TABLE = .74;                                     // the console the deck stands on
-const HERE = new URL('../../assets/hearth/', import.meta.url).href, VERSION = 'ad51b7da';      // written by tools/hearth/pack.py: a new room, a new address
+const HERE = new URL('../../assets/hearth/', import.meta.url).href, VERSION = '1f65a0e9';      // written by tools/hearth/pack.py: a new room, a new address
 const GRATE = new THREE.Vector3(-2.4, .36, -3.955);           // middle of the firebox floor
 const PROBE = new THREE.Vector3(-1.7, 1.25, -1.1), DESK = new THREE.Vector3(-.1, .98, .02);            // where the reflections are taken: the room's, and the console's for what stands on it
 const LO = new THREE.Vector3(-5, 0, -4.2), HI = new THREE.Vector3(2, 2.9, 2.4);
@@ -56,10 +57,17 @@ export const FRAG = `
   #else
     uniform sampler2D wayS, wayF;
   #endif
-  #ifdef MIRROR
-    uniform sampler2D mirror; uniform vec4 uMirror;
-  #endif
   varying vec3 vP, vN; varying vec2 vUv;
+  #ifdef MIRROR
+    uniform sampler2D mirror, uDeck; uniform vec4 uMirror; uniform mat3 uDeckTo; uniform float uDeckOn; ${CURVE}
+    // The deck in the polish: its own picture from below, and how high over the wood the ray meets it (metres), for the higher the softer
+    vec4 deck(vec3 r, float a) {
+      vec2 half_ = vec2(.225, .175), way = normalize(r.xz + 1e-5), t = (half_ * -sign(way) - vP.xz) / (way + (1. - step(1e-4, abs(way))) * 1e-4), q = max(abs(vP.xz) - half_, 0.); float s = max(length(q), max(0., max(t.x, t.y)) * step(length(q), .6));
+      float high = min(s * max(.05, r.y / max(.05, length(r.xz))), .3), soft = clamp(log2(1. + a * high * 520.), 0., 5.5); vec3 at = uDeckTo * vec3(gl_FragCoord.xy * uMirror.xy, 1.); vec2 uv = vec2(1. - at.x / at.z, at.y / at.z); vec4 c = vec4(0.);
+      for (int i = 0; i < 6; i++) { float k = float(i) * 2.3999632, w = sqrt((float(i) + .5) / 6.) * exp2(soft) * .8; c += textureLod(uDeck, uv + vec2(cos(k), sin(k)) * w * uMirror.xy * 2., max(0., soft - 1.)); }
+      c = c / 6. * uDeckOn; return vec4(unfilm(c.rgb / max(c.a, 1e-3)) / vec3(${SEEN.map((x) => x.toFixed(4))}) * c.a, c.a);
+    }
+  #endif
   #ifdef SMALL
     varying vec3 vS, vF, vSway;
   #else
@@ -92,6 +100,11 @@ export const FRAG = `
     #ifdef MAP
       base *= texture2D(map, vUv, FINER);
     #endif
+    #ifdef DETAIL
+      // Nearer than the picture is fine: what is smallest in it, five times smaller yet, lies over it, as grain has grain. Nothing of its larger shapes comes with it.
+      vec2 du = dFdx(vUv), dv = dFdy(vUv), dq = vUv * DETAIL + vec2(.371, .137); float close = smoothstep(1.05, .3, max(length(du), length(dv)) * float(textureSize(map, 0).x));
+      if (close > 0.) { vec3 d = textureGrad(map, dq, du * DETAIL, dv * DETAIL).rgb, m = textureLod(map, dq, 3.6).rgb; base.rgb *= mix(vec3(1.), clamp(d / max(m, vec3(.01)), .55, 1.6), .7 * close); }
+    #endif
     #ifdef CUTOUT
       // the edge of a leaf stays as wide at any distance
       base.a = clamp((base.a - .42) / max(fwidth(base.a), 1e-4) + .5, 0., 1.); if (base.a < .5) discard;
@@ -106,7 +119,11 @@ export const FRAG = `
       if (dot(g, V) < 0. && !gl_FrontFacing) { g = -g; n = g; }
     #endif
     #ifdef RELIEF
-      vec3 rel = texture2D(relief, vUv, FINER).xyz; rough = rel.z; vec3 dx = dFdx(vP), dy = dFdy(vP); vec2 ux = dFdx(vUv), uy = dFdy(vUv); float det = ux.x * uy.y - uy.x * ux.y;
+      vec3 rel = texture2D(relief, vUv, FINER).xyz;
+      #ifdef DETAIL
+        if (close > 0.) rel = clamp(rel + (textureGrad(relief, dq, du * DETAIL, dv * DETAIL).xyz - textureLod(relief, dq, 3.6).xyz) * vec3(.7, .7, .5) * close, 0., 1.);
+      #endif
+      rough = rel.z; vec3 dx = dFdx(vP), dy = dFdy(vP); vec2 ux = dFdx(vUv), uy = dFdy(vUv); float det = ux.x * uy.y - uy.x * ux.y;
       if (abs(det) > 1e-14) {
         vec3 p = cross(dy, g), q = cross(g, dx); vec3 T = p * ux.x + q * uy.x, B = p * ux.y + q * uy.y; float k = inversesqrt(max(max(dot(T, T), dot(B, B)), 1e-20));
         vec2 s = (rel.xy * 2. - 1.) * uBump; float side = det < 0. ? -1. : 1.;
@@ -155,6 +172,7 @@ export const FRAG = `
         for (int i = 0; i < 8; i++) { float t = float(i) * 2.3999632, q = sqrt((float(i) + .5) / 8.) * exp2(soft) * .8; m += textureLod(mirror, px + bend + vec2(cos(t), sin(t)) * q * uMirror.xy * 2., max(0., soft - 1.2)).rgb; }
         // the mirror holds only what stands within the picture: what the lamps beside and behind it add to a dull shine comes from the probe
         env = m / 8. + max(vec3(0.), env - glossy(R, .5) * .6) * open; open = 1.;
+        vec4 hides = deck(R, a); env = env * (1. - hides.a) + hides.rgb;                                // and the deck, where it stands before all that
       #endif
       vec3 spec = env * (f0 * e.x + e.y) * open * uShine;
       // the fire as what it is, a soft upright light, seen as far as its glow reaches this spot
@@ -212,9 +230,10 @@ function gloss(renderer, source, fire, size) {
   out.viewport.set(0, 0, size, size); renderer.setRenderTarget(was); pass.material.dispose(); pass.dispose(); return out;
 }
 
-export const LEVELS = {
-  high: { size: 1, probe: 256, bloom: 6, lens: 44, ao: 3, steps: 6, mirror: .5, scale: 1, aniso: 12 },
-  balanced: { size: 1, cap: 1024, probe: 128, bloom: 5, lens: 28, ao: 2, steps: 5, mirror: .4, scale: .9, aniso: 6 },
+export const GRAINED = /^(floor|plaster|stone|beam|boards|trim|slab|hearthstone|library-(top|walnut|shelves)|firewood)$/;            // surfaces whose picture can lie over itself, smaller (see DETAIL)
+const LEVELS = {
+  high: { size: 1, msaa: 4, probe: 256, bloom: 6, lens: 44, ao: 3, steps: 6, mirror: .5, scale: 1, aniso: 12 },
+  balanced: { size: 1, msaa: 4, cap: 1024, probe: 128, bloom: 5, lens: 30, ao: 2, steps: 5, mirror: .4, scale: 1, aniso: 8 },
   low: { size: .5, probe: 128, bloom: 4, lens: 16, ao: 1, steps: 5, mirror: 0, scale: .75, aniso: 2 },
 };
 
@@ -225,7 +244,7 @@ export class HearthRoom {
     this.renderer = renderer; this.quality = LEVELS[quality] ? quality : 'high'; this.q = { ...LEVELS[this.quality], ...frugal && { size: .5 } }; this.calm = calm;
     this.scene = new THREE.Scene(); this.root = new THREE.Group(); this.root.scale.setScalar(100); this.root.position.y = -TABLE * 100; this.scene.add(this.root);
     this.ready = false; this.level = 1; this.time = 0; this.all = []; this.stop = new AbortController();
-    if (this.q.mirror) this.mirror = this.reflection(); this.mirrorAt = { value: new THREE.Vector4() };
+    if (this.q.mirror) this.mirror = this.reflection(); this.mirrorAt = { value: new THREE.Vector4() }; this.deckSeen = { uDeck: { value: null }, uDeckTo: { value: new THREE.Matrix3() }, uDeckOn: { value: 0 } };
     const v = (x) => ({ value: x });
     this.u = { uLo: v(new THREE.Vector3()), uSpan: v(1), uEye: v(new THREE.Vector3()), uSway: v(new THREE.Vector3(1, 1, 1)), uFire: v(1), uLamps: v(1), uTaking: v(0), uBakes: v(new THREE.Vector2(1, 1)), uSpec: v(3.2), uCut: v(-9), shine: v(null), shineDesk: v(null), fromS: v(null), fromF: v(null) };
   }
@@ -257,7 +276,7 @@ export class HearthRoom {
     total = names.size + 3; step();
     const picture = async (name) => {
       const light = /^(light|fire|sway|from|glare)-[ab]$/.test(name), blob = await (await get(`${name}.webp`)).blob(), how = { premultiplyAlpha: 'none', colorSpaceConversion: 'none' }; let bm = await createImageBitmap(blob, how);
-      const long = Math.max(bm.width, bm.height), k = light || long <= 256 ? 1 : this.q.size < 1 ? .5 : long > this.q.cap && !/^(fire-|stone|floor)/.test(name) ? this.q.cap / long : 1;
+      const long = Math.max(bm.width, bm.height), k = light || long <= 256 ? 1 : this.q.size < 1 ? .5 : long > this.q.cap && !/^(fire-|stone|floor|library-(top|books|records))/.test(name) ? this.q.cap / long : 1;
       if (k < 1) { const less = await createImageBitmap(bm, { ...how, resizeWidth: Math.round(bm.width * k), resizeHeight: Math.round(bm.height * k), resizeQuality: 'high' }); bm.close(); bm = less; }
       if (this.gone) { bm.close(); return; }
       const t = this.own(new THREE.Texture(bm)); t.flipY = false; t.premultiplyAlpha = false; t.needsUpdate = true; if (/-[mg]$/.test(name)) t.format = THREE.RedFormat;           // metal and glow: one number
@@ -311,19 +330,20 @@ export class HearthRoom {
     const { size, cap, probe, aniso } = this.q, top = this.solid.children.find((m) => m.name === 'library-top')?.material; this.quality = quality; this.q = { ...LEVELS[quality], size, cap, probe, aniso };
     this.post.dispose(); this.post = new Post(this.renderer, this.q);
     if (!this.q.mirror === !this.mirror) return;
-    if (this.mirror) { this.mirror.dispose(); this.mirror = null; delete top?.defines.MIRROR; } else { this.mirror = this.reflection(); if (top) { top.defines.MIRROR = ''; Object.assign(top.uniforms, { mirror: { value: this.mirror.texture }, uMirror: this.mirrorAt }); } }
+    if (this.mirror) { this.mirror.dispose(); this.mirror = null; delete top?.defines.MIRROR; } else { this.mirror = this.reflection(); if (top) { top.defines.MIRROR = ''; Object.assign(top.uniforms, this.polished()); } }
     if (top) top.needsUpdate = true;
   }
+  polished() { return { mirror: { value: this.mirror.texture }, uMirror: this.mirrorAt, ...this.deckSeen }; }
   reflection() { return this.own(new THREE.WebGLRenderTarget(8, 8, { type: THREE.HalfFloatType, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter })); }
 
   material(m, kind, uv) {
     const T = this.maps, v = (x) => ({ value: x }), d = { FINER: '-.6' }, small = kind === 'V', k = kind.toLowerCase();
-    if (small) d.SMALL = ''; if (m.map) d.MAP = ''; if (m.relief) { d.RELIEF = ''; d.FLIPPED = '1.'; } if (m.metalMap) d.METALMAP = ''; if (m.alpha) d.CUTOUT = ''; if (m.two || m.alpha) d.TWO = ''; if (m.coat) d.COAT = ''; if (m.glowMap) d.EMBER = ''; if (m.name === 'stone') d.SOOT = '';
+    if (small) d.SMALL = ''; if (m.map) d.MAP = ''; if (m.relief) { d.RELIEF = ''; d.FLIPPED = '1.'; } if (m.metalMap) d.METALMAP = ''; if (m.alpha) d.CUTOUT = ''; if (m.two || m.alpha) d.TWO = ''; if (m.coat) d.COAT = ''; if (m.glowMap) d.EMBER = ''; if (m.name === 'stone') d.SOOT = ''; if (m.map && this.q.size >= 1 && GRAINED.test(m.name)) d.DETAIL = '5.3';
     const u = { ...this.u, uUv: v(uv), uColor: v(new THREE.Vector3(...(m.color || [1, 1, 1]))), uRough: v(m.rough ?? .6), uMetal: v(typeof m.metal === 'number' ? m.metal : 0), uBump: v(m.bump ?? 1), uCoat: v(m.coat || 0), uShine: v(m.shade || m.alpha ? .5 : 1), uHold: v(new THREE.Vector2(...HOLD[m.name] || [6, .62])), uEmit: v(new THREE.Vector3(...(m.emit || [0, 0, 0])).multiplyScalar(m.emit_strength || 0)), map: v(T[m.map]), relief: v(T[m.relief]), metalMap: v(T[m.metalMap]) };
     if (m.emitMap) { d.SHINING = ''; Object.assign(u, { emitMap: v(T[m.emitMap]), uGlow: v(m.emit_strength || 1) }); }
     if (m.glowMap) Object.assign(u, { glowMap: v(T[m.glowMap]), uGlow: v(2.3), uEmberTime: this.fire.clock.uEmberTime });
     if (!small) Object.assign(u, { lightS: v(T[`light-${k}`]), baseS: v(this.baseMaps[`light-${k}`]), lightF: v(T[`fire-${k}`]), baseF: v(this.baseMaps[`fire-${k}`]), swayMap: v(T[`sway-${k}`]), wayS: v(T[`from-${k}`]), wayF: v(T[`glare-${k}`]) });
-    if (this.q.mirror && m.name === 'library-top') { d.MIRROR = ''; Object.assign(u, { mirror: v(this.mirror.texture), uMirror: this.mirrorAt }); }
+    if (this.q.mirror && m.name === 'library-top') { d.MIRROR = ''; Object.assign(u, this.polished()); }
     return this.own(new THREE.ShaderMaterial({ name: m.name, uniforms: u, defines: d, vertexShader: VERT, fragmentShader: FRAG, side: m.two || m.alpha ? THREE.DoubleSide : THREE.FrontSide, toneMapped: false }));
   }
 
@@ -374,12 +394,12 @@ export class HearthRoom {
     [R.position.y, R.scale.y] = was; R.updateMatrixWorld(true); top.visible = true; u.uCut.value = -9; u.uTaking.value = 0;
   }
 
-  // The finished picture and its depth, for the deck to be drawn into. lens: { at: distance in focus (cm), blur: at infinity, over the picture's height }
-  render(camera, lens) {
+  // The finished picture and its depth. lens: { at: distance in focus (cm), blur: at infinity, over the picture's height, slack }. guest: the deck, see Post.run; without one it is drawn over this afterwards.
+  render(camera, lens, guest = null) {
     const r = this.renderer, was = r.getRenderTarget(), tone = r.toneMapping, shadows = r.shadowMap.autoUpdate; r.shadowMap.autoUpdate = false; r.toneMapping = THREE.NoToneMapping;
     if (this.mirror) this.polish(camera);
     const float = [this.fire.group, this.candles.group, this.air.group], show = (solid) => { this.solid.visible = solid; for (const g of float) g.visible = !solid; r.render(this.scene, camera); };
-    this.post.run(camera, lens, { solid: () => show(true), air: () => show(false) }); this.solid.visible = true; for (const g of float) g.visible = true;
+    this.post.run(camera, lens, { solid: () => show(true), air: () => show(false), guest }); this.solid.visible = true; for (const g of float) g.visible = true;
     r.toneMapping = tone; r.shadowMap.autoUpdate = shadows; r.setClearColor(0x000000, 0); r.setRenderTarget(was);
   }
 }

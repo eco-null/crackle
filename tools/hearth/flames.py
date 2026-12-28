@@ -240,9 +240,14 @@ def webp(path, Y, C, quality):
     subprocess.run(['ffmpeg', '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'yuv420p', '-s', f'{w}x{h}', '-i', '-', '-frames:v', '1', '-c:v', 'libwebp', '-quality', str(quality), '-compression_level', '6', path], input=raw, check=True)
 
 
+def swing(x):
+    """As much as the flames give, one for one; only the wildest moments are held in, never less than two fifths of the mean or more than eight."""
+    l = 1 + .6 * np.tanh((x - 1) / .6); return l / l.mean()
+
+
 def level(room):
     """What the room gets of it: how much, and from where. Eased, for a room is lit by the whole fire and by its embers too."""
-    a = ndi.gaussian_filter1d(room, .7, axis=0, mode='nearest'); all_ = a.sum(1) / a.sum(1).mean(); l = 1 + .25 * np.tanh((all_ - 1) * .55 / .25); l /= l.mean()
+    a = ndi.gaussian_filter1d(room, .7, axis=0, mode='nearest'); all_ = a.sum(1) / a.sum(1).mean(); l = swing(all_)
     w = (a / a.sum(1, keepdims=True)); w = (w / w.mean(0)) ** .8; w = .12 + .88 * w / w.mean(0); return np.concatenate([l[:, None], w / w.sum(1, keepdims=True)], 1)
 
 

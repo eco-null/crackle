@@ -1,7 +1,9 @@
 // How the fireside room gets from light to picture: the shade in its corners, the lens, the smoothing over time, the glow
-// round bright things, and the curve of the film. Everything here works on the room alone; the deck is drawn over it.
+// round bright things, and the curve of the film. The deck is a guest: it is drawn by itself, as the page draws it in every room, and
+// takes its place here among the things of the room, so that one lens sees both, the wood darkens under it and candle steam drifts before it.
+// (On the lightest tier it is laid over the finished room instead.)
 //
-//   solid   what stands still, once per frame, shifted by a part of a pixel each time; its distance in alpha
+//   solid   what stands still, once per frame, shifted by a part of a pixel each time; its distance in alpha. The guest gives only its depth
 //   ao      how open each spot is (GTAO), half as fine
 //   lit     both together, and over them what glows and floats: flames, candles, sparks, snow, dust; alpha: 1 stays, 0 is there for this one frame (a spark)
 //   seen    through the lens: each spot spread as far as it is out of focus
@@ -11,6 +13,7 @@
 
 import * as THREE from 'three';
 import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
+import { CURVE, SEEN } from './film.js';
 
 const quad = (frag, uniforms, defines = {}) => new FullScreenQuad(new THREE.ShaderMaterial({ uniforms, defines, fragmentShader: frag, depthTest: false, depthWrite: false, toneMapped: false,
   vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0., 1.); }' }));
@@ -24,17 +27,35 @@ const SPACE = `uniform sampler2D tDepth; uniform vec2 range; uniform vec4 proj;
 const NOISE = 'float grain(vec2 p, float t) { p += 5.588238 * mod(t, 64.); return fract(52.9829189 * fract(dot(p, vec2(.06711056, .00583715)))); }';
 
 export class Post {
-  // q.lens: samples of the lens, q.ao: slices of the occlusion, q.steps: its steps to each side
+  // q.msaa: samples of an edge, q.lens: of the lens, q.ao: slices of the occlusion, q.steps: its steps to each side
   constructor(renderer, q) {
     this.renderer = renderer; this.q = q; this.count = 0; this.fresh = true;
     const half = { type: THREE.HalfFloatType, depthBuffer: false }, rt = (o = half) => new THREE.WebGLRenderTarget(4, 4, o);
-    this.solid = rt({ type: THREE.HalfFloatType }); this.solid.depthTexture = new THREE.DepthTexture(4, 4, THREE.UnsignedIntType);
+    this.solid = rt({ type: THREE.HalfFloatType, samples: q.msaa || 0 }); this.solid.depthTexture = new THREE.DepthTexture(4, 4, THREE.UnsignedIntType);
     this.lit = rt({ type: THREE.HalfFloatType }); this.lit.depthTexture = this.solid.depthTexture;           // one depth for both: what glows is hidden by what stands before it
     this.ao = [rt(), rt()].map((t) => { t.texture.format = THREE.RGFormat; t.texture.minFilter = t.texture.magFilter = THREE.NearestFilter; return t; });
     this.small = rt(); this.seen = rt(); this.film = [rt(), rt()];
     this.down = Array.from({ length: q.bloom }, () => rt()); this.up = this.down.slice(1).map(() => rt());
     this.was = new THREE.Matrix4(); this.now = new THREE.Matrix4(); this.shift = new THREE.Vector2();
     const space = { tDepth: v(this.solid.depthTexture), range: V2(), proj: V4() }; this.space = space;
+
+    // The guest's place: first its depth, for the shade under it, then what it looks like. It comes as it should show on the screen, so the film is taken off
+    // it here and laid on again at the end. depthFunc: what stands before it in the room hides it.
+    this.place = quad('uniform sampler2D guest; varying vec2 vUv; void main() { float d = textureLod(guest, vUv, 0.).r; if (d > .99999) discard; gl_FragDepth = d; gl_FragColor = vec4(0.); }', { guest: v(null) });
+    Object.assign(this.place.material, { depthTest: true, depthWrite: true, colorWrite: false });
+    this.settle = quad(`${CURVE} uniform sampler2D guest, tGuest, tShade; uniform mat3 shadeTo; uniform vec2 px; varying vec2 vUv;
+      void main() {
+        vec4 c = textureLod(tGuest, vUv, 0.); if (c.a < .004) discard;
+        float d = textureLod(guest, vUv, 0.).r; for (int i = 0; i < 4; i++) d = min(d, textureLod(guest, vUv + (vec2(i & 1, i >> 1) * 2. - 1.) * px, 0.).r); gl_FragDepth = d;            // along its outline the nearer of two is the guest
+        vec3 rgb = clamp(c.rgb / c.a, 0., 1.), at = shadeTo * vec3(vUv, 1.); float ao = mix(textureLod(tShade, at.xy / at.z, 0.).r, 1., smoothstep(.8, 1., max(rgb.r, max(rgb.g, rgb.b))));
+        rgb *= max(vec3(ao), ((ao * (2.0404 * rgb - .3324) + (.6417 - 4.7951 * rgb)) * ao + (2.7552 * rgb + .6903)) * ao);
+        gl_FragColor = vec4(unfilm(rgb) / vec3(${SEEN.map((x) => x.toFixed(4))}), c.a);
+      }`, { guest: v(null), tGuest: v(null), tShade: v(null), shadeTo: v(new THREE.Matrix3()), px: V2() });
+    Object.assign(this.settle.material, { depthTest: true, blending: THREE.CustomBlending, blendSrc: THREE.SrcAlphaFactor, blendDst: THREE.OneMinusSrcAlphaFactor, blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor });
+
+    // How far away the middle of the picture is, or any other spot: twenty-five sight lines close together, in centimetres / 4096 over three bytes.
+    this.gauges = new THREE.WebGLRenderTarget(5, 5, { depthBuffer: false, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
+    this.probe = quad(`${SPACE} uniform vec2 spot, wide; varying vec2 vUv; void main() { float z = min(deep(textureLod(tDepth, clamp(spot + (vUv - .5) * wide, .002, .998), 0.).r) / 4096., .999); vec3 e = fract(z * vec3(1., 255., 65025.)); e -= e.yzz * vec3(1. / 255., 1. / 255., 0.); gl_FragColor = vec4(e, 1.); }`, { ...space, spot: V2(), wide: V2() });
 
     // How much of the air above a spot is free (ground-truth ambient occlusion, after Jimenez and Intel's XeGTAO). The lightmaps know
     // the shade of a table and of a shelf; this knows the last centimetres, where a cup meets the wood.
@@ -84,8 +105,8 @@ export class Post {
     // The lens. A spot out of focus becomes a disc, as wide as a thin lens would make it, its light spread evenly over it: so what lies behind the
     // sharp thing never bleeds onto it, what stands close before it does veil it, and a small bright light opens into a round one. The samples turn
     // from frame to frame and are gathered with the frames.
-    this.lens = quad(`${SPACE}${NOISE} uniform sampler2D t, small; uniform vec2 px; uniform vec2 lens; uniform float turn; varying vec2 vUv;
-      float blur(float z) { return min(abs(1. - lens.x / z) * lens.y, TOP); }
+    this.lens = quad(`${SPACE}${NOISE} uniform sampler2D t, small; uniform vec2 px; uniform vec3 lens; uniform float turn; varying vec2 vUv;           // in focus at (cm), blur of the farthest things (px), and how much out of it still passes for sharp
+      float blur(float z) { return min(max(0., abs(1. - lens.x / z) - lens.z) * lens.y, TOP); }
       void main() {
         float z = deep(textureLod(tDepth, vUv, 0.).r), own = blur(z), reach = own;
         // something nearer and softer beside this spot spreads over it
@@ -97,10 +118,10 @@ export class Post {
           float k = smoothstep(r - .9, r + .9, b) / (b * b + .7); vec4 t0 = textureLod(t, at, 0.); vec3 s = mix(t0.rgb, textureLod(small, at, 0.).rgb, soft); c += vec4(min(s, vec3(30.)), 1.) * k; if (k > .001) stays = min(stays, t0.a);
         }
         gl_FragColor = vec4(c.rgb / c.a, stays);
-      }`, { ...space, t: v(this.lit.texture), small: v(this.small.texture), px: V2(), lens: V2(), turn: v(0) }, { TAPS: q.lens, TOP: '64.' });
+      }`, { ...space, t: v(this.lit.texture), small: v(this.small.texture), px: V2(), lens: v(new THREE.Vector3()), turn: v(0) }, { TAPS: q.lens, TOP: '64.' });
 
     // This frame and those before it. back: from where a spot is seen now to where it was seen then
-    this.gather = quad(`uniform sampler2D now, then, tDepth; uniform mat4 back; uniform vec2 px, shift; uniform float fresh, most; varying vec2 vUv;
+    this.gather = quad(`${SPACE} uniform sampler2D now, then; uniform mat4 back; uniform vec2 px, shift; uniform float fresh, most, spin; uniform vec4 disc; uniform vec3 axis; varying vec2 vUv;
       float top(vec3 c) { return max(c.r, max(c.g, c.b)); }
       vec3 less(vec3 c) { c = min(c, vec3(60.)); return c / (.35 + top(c)); } vec3 more(vec3 c) { return c * .35 / max(1. - top(c), 2e-3); }
       vec3 yc(vec3 c) { return vec3(dot(c, vec3(.25, .5, .25)), dot(c, vec3(.5, 0., -.5)), dot(c, vec3(-.25, .5, -.25))); } vec3 rgb(vec3 y) { float t = y.x - y.z; return vec3(t + y.y, y.x + y.z, t - y.y); }
@@ -119,12 +140,18 @@ export class Post {
         vec2 here = vUv + at + shift; vec4 p = back * vec4(here * 2. - 1., d * 2. - 1., 1.); vec2 was = vUv + (p.xy / p.w * .5 + .5 - here), way = (was - vUv) / px;
         float n = 0.; vec3 c = sum;
         if (fresh < .5 && all(greaterThan(was, vec2(0.))) && all(lessThan(was, vec2(1.)))) {
-          vec4 o = old(was); vec3 h = yc(less(o.rgb)), e = dev * 1.2 + .002, q = (h - m1) / e; float out_ = max(abs(q.x), max(abs(q.y), abs(q.z))); if (out_ > 1.) h = m1 + (h - m1) / out_;
-          n = min(o.a, mix(most, 9., smoothstep(.2, 2., length(way)))); n *= 1. - .75 * smoothstep(1.5, 5., out_); n *= max(stays, 0.);          // a spark is somewhere else in the next frame: averaged with what was here before, nothing would be left of it
+          vec4 o = old(was); vec3 h = yc(less(o.rgb)), e = dev * 1.2 + .002, q = (h - m1) / e; float out_ = max(abs(q.x), max(abs(q.y), abs(q.z))), still = 1. - smoothstep(.02, .35, length(way));
+          // the record: its print runs round, and only that; its edges, its shine and the rim under it stay where they are however fast it turns
+          float label = 0.; if (spin > 0.) { vec3 e = place(vUv, deep(d)) - disc.xyz; float up = dot(e, axis), r = length(e - axis * up); if (up > -.4 && up < .25 && r < disc.w) { still *= 1. - spin * step(r, disc.w - .6); label = spin * step(r, 4.7); } }
+          // What was here and is not among what is here now is gone; but when nothing moves, a rod as thin as a pixel comes and goes only by the way it is drawn. So it is let go within a few frames, not at once.
+          if (out_ > 1.) h = mix(h, m1 + (h - m1) / out_, 1. - .82 * still);
+          n = min(o.a, mix(most, 9., smoothstep(.2, 2., length(way)))); n *= 1. - .75 * smoothstep(1.5, 5., out_) * (1. - .9 * still);
+          n *= 1. - .6 * label;
+          n *= max(stays, 0.);          // a spark is somewhere else in the next frame: averaged with what was here before, nothing would be left of it
           c = mix(h, sum, 1. / (n + 1.));
         }
         gl_FragColor = vec4(more(rgb(c)), n + 1.);
-      }`, { now: v(this.seen.texture), then: v(null), tDepth: space.tDepth, back: v(new THREE.Matrix4()), px: V2(), shift: v(this.shift), fresh: v(1), most: v(28) });
+      }`, { ...space, now: v(this.seen.texture), then: v(null), spin: v(0), disc: V4(), axis: v(new THREE.Vector3()), back: v(new THREE.Matrix4()), px: V2(), shift: v(this.shift), fresh: v(1), most: v(28) });
   }
 
   setSize(w, h) {
@@ -134,31 +161,48 @@ export class Post {
     this.down.forEach((t, i) => t.setSize(Math.max(2, w >> (i + 1)), Math.max(2, h >> (i + 1)))); this.up.forEach((t, i) => t.setSize(this.down[i].width, this.down[i].height));
   }
 
-  go(q, target, set) { const u = q.material.uniforms; for (const k in set) { if (u[k].value?.isVector2) u[k].value.set(...set[k]); else u[k].value = set[k]; } this.renderer.setRenderTarget(target); q.render(this.renderer); }
+  go(q, target, set) { const u = q.material.uniforms; for (const k in set) { if (Array.isArray(set[k])) u[k].value.set(...set[k]); else u[k].value = set[k]; } this.renderer.setRenderTarget(target); q.render(this.renderer); }
 
-  // solid(), air(): draw the one and the other into whatever is set. lens: { at: distance in focus, blur: of the farthest things, over the picture's height }
-  run(camera, lens, { solid, air }) {
-    const r = this.renderer, { w, h } = this, P = camera.projectionMatrix.elements, auto = r.autoClear, i = this.count = this.count % 64 + 1;
-    // where this frame looks past the last one: by less than a pixel, never twice the same way in a row
-    this.now.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
-    const x = (halton(i, 2) - .5) / w, y = (halton(i, 3) - .5) / h; this.shift.set(x, y); P[8] += 2 * x; P[9] += 2 * y;
+  // Before anything of a frame is drawn: the camera looks past the last one's aim by less than a pixel, never twice the same way in a row. The guest is drawn through it
+  // too; run() straightens it again.
+  aim(camera) {
+    const P = camera.projectionMatrix.elements, { w, h } = this, i = this.count = this.count % 64 + 1, x = (halton(i, 2) - .5) / w, y = (halton(i, 3) - .5) / h;
+    this.now.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse); this.shift.set(x, y); P[8] += 2 * x; P[9] += 2 * y; this.aimed = true;
+  }
+
+  // solid(), air(): draw the one and the other into whatever is set. lens: { at: distance in focus, blur: of the farthest things, over the picture's height, slack: see the lens }
+  // guest: { color, depth, shade, shadeTo, spin, disc, axis }: the deck's picture as it should show, premultiplied, its depth through the same camera and the shade in its own corners; how fast its record turns, and where
+  run(camera, lens, { solid, air, guest }) {
+    if (!this.aimed) this.aim(camera);
+    const r = this.renderer, { w, h } = this, P = camera.projectionMatrix.elements, auto = r.autoClear, i = this.count, { x, y } = this.shift; this.aimed = false;
     this.space.range.value.set(camera.near, camera.far); this.space.proj.value.set(1 / P[0], 1 / P[5], P[8], P[9]);
     r.autoClear = false; r.setRenderTarget(this.solid); r.setClearColor(0x000000, 1); r.clear(); solid();
+    if (guest) this.go(this.place, this.lit, { guest: guest.depth });                 // (the two share their depth; the colours of solid would not outlast a second pass)
     const a = this.ao[0], px = [1 / a.width, 1 / a.height];
     this.go(this.occlude, a, { px, turn: i }); this.go(this.even, this.ao[1], { t: a.texture, px }); this.go(this.lay, this.lit, { size: [a.width, a.height] });
+    if (guest) this.go(this.settle, this.lit, { guest: guest.depth, tGuest: guest.color, tShade: guest.shade, shadeTo: guest.shadeTo, px: [1 / w, 1 / h] });
     r.setRenderTarget(this.lit); air(); P[8] -= 2 * x; P[9] -= 2 * y;
     let picture = this.lit;
-    if (lens?.blur > .0003) { this.go(this.shrink, this.small, { t: this.lit.texture, px: [1 / w, 1 / h], first: 1 }); this.go(this.lens, this.seen, { px: [1 / w, 1 / h], lens: [lens.at, lens.blur * h * .5], turn: i }); picture = this.seen; }
+    if (lens?.blur > .0003) { this.go(this.shrink, this.small, { t: this.lit.texture, px: [1 / w, 1 / h], first: 1 }); this.go(this.lens, this.seen, { px: [1 / w, 1 / h], lens: [lens.at, lens.blur * h * .5, lens.slack || 0], turn: i }); picture = this.seen; }
     this.film.reverse(); const back = this.gather.material.uniforms.back.value.copy(this.now).invert().premultiply(this.was);
-    this.go(this.gather, this.film[0], { now: picture.texture, then: this.film[1].texture, back, px: [1 / w, 1 / h], fresh: this.fresh ? 1 : 0 }); this.was.copy(this.now); this.fresh = false;
+    this.go(this.gather, this.film[0], { now: picture.texture, then: this.film[1].texture, back, px: [1 / w, 1 / h], fresh: this.fresh ? 1 : 0, spin: guest?.spin || 0, disc: guest?.disc || [0, 0, 0, 0], axis: guest?.axis || [0, 1, 0] }); this.was.copy(this.now); this.fresh = false;
     let from = this.film[0]; this.down.forEach((t, k) => { this.go(this.shrink, t, { t: from.texture, px: [1 / from.width, 1 / from.height], first: k ? 0 : 1 }); from = t; });
     for (let k = this.up.length - 1; k >= 0; k--) { this.go(this.grow, this.up[k], { t: from.texture, over: this.down[k].texture, px: [1 / from.width, 1 / from.height] }); from = this.up[k]; }
     this.picture = this.film[0].texture; this.bloom = from.texture; this.depth = this.solid.depthTexture; r.autoClear = auto;
   }
 
+  // How far it is to what lies at x, y (0..1 across the picture): asked for now, known a few frames later without holding the page up. The nearest thing that takes up a good part of the
+  // spot counts, as a camera's own focus has it.
+  gauge(x, y, size = .07) {
+    if (this.gauging) return; this.gauging = true;
+    const b = this.bytes ||= new Uint8Array(100), t = this.gauges; this.go(this.probe, t, { spot: [x, y], wide: [size * this.h / this.w, size] });
+    this.renderer.readRenderTargetPixelsAsync(t, 0, 0, 5, 5, b).then(() => { const z = []; for (let i = 0; i < 100; i += 4) z.push((b[i] / 255 + b[i + 1] / 65025 + b[i + 2] / 16581375) * 4096); z.sort((p, q) => p - q); this.away = z[7]; }).catch(() => {}).finally(() => { this.gauging = false; });
+  }
+
   dispose() {
+    this.gauges.dispose();
     for (const t of [this.solid, this.lit, ...this.ao, this.small, this.seen, ...this.film, ...this.down, ...this.up]) t.dispose();
     for (const q of this.passes) { q.material.dispose(); q.dispose(); }
   }
-  get passes() { return [this.occlude, this.even, this.lay, this.shrink, this.grow, this.lens, this.gather]; }
+  get passes() { return [this.place, this.settle, this.probe, this.occlude, this.even, this.lay, this.shrink, this.grow, this.lens, this.gather]; }
 }

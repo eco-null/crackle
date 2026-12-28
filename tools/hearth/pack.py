@@ -31,7 +31,10 @@ def put(b):
 
 
 # ---------- pictures ----------
-SIZE = {'floor': 2048, 'stone': 2048, 'plaster': 1024, 'beam': 1024, 'boards': 1024, 'trim': 512, 'slab': 2048, 'hearthstone': 2048, 'firebox': 2048, 'fire_logs': 2048, 'fire_embers': 2048, 'fire_grate': 1024, 'iron': 512, 'brass': 512, 'B0714QGC72': 2048, 'B071W5V75T': 1024, 'B0735VV7XT': 2048, 'B07HSG8DPR': 1024}
+SIZE = {'floor': 2048, 'stone': 2048, 'plaster': 2048, 'beam': 1024, 'boards': 1024, 'trim': 1024, 'slab': 2048, 'hearthstone': 2048, 'firebox': 2048, 'fire_logs': 2048, 'fire_embers': 2048, 'fire_grate': 1024, 'iron': 512, 'brass': 512, 'B0714QGC72': 2048, 'B071W5V75T': 1024, 'B0735VV7XT': 2048, 'B07HSG8DPR': 1024,
+        'library_top': 2048, 'library_books': 2048, 'library_records': 2048, 'library_walnut': 2048, 'library_parts': 2048, 'library_shelves': 1024, 'library_metal': 1024, 'library_dial': 1024,          # near the seat, and full of print
+        # small things that stand near or are looked at closely
+        **{k: 1024 for k in ('AJNGLEHDEBCAAAAAFMBAAAAAAAAAIMDIEPPB', 'AGBBEIKPBOBAAAAAFMBAAAAAAAAAADPLIDGI', 'B07HSGP5PS', 'B07B8NZQ68', 'B07B8PXTSY', 'B07DT153M1', 'B075X1T4ZS', 'antique_ceramic_vase_01', 'potted_plant_04', 'potted_plant_02_pot', 'tea_set_01', 'dry_branches_medium_01', 'fleece', 'brass_goblets_01', 'marble_bust_01', 'pachira_aquatica_01_leaves', 'mantel_clock_01', 'wooden_lantern_01', 'camera_01', 'Camera_01_body', 'round_spectacles', 'wool_tartan', 'willow')}}
 FINE = {'B0735VV7XT': 1024, 'floor': 2048}                                                                    # relief smaller than the colour
 srgb = lambda x: np.where(x <= .0031308, x * 12.92, 1.055 * np.clip(x, 0, 1) ** (1 / 2.4) - .055)
 linear = lambda x: np.where(x <= .04045, x / 12.92, ((x + .055) / 1.055) ** 2.4)
@@ -63,7 +66,7 @@ def picture(m, base, size, size_of='', small=False):
             a = np.asarray(im).astype(np.float32) / 255; a[..., :3] = srgb(linear(a[..., :3]) * np.array(m['tint'], np.float32)); im = Image.fromarray((np.clip(a, 0, 1) * 255 + .5).astype(np.uint8), im.mode)
         r['map'] = save(base, im, 84)
     if m['normal'] or isinstance(m['rough'], list):
-        ref = load(m['normal'] or m['rough'][0], min(size, FINE.get(size_of, size), 256 if small and not base.startswith(RICH) else 4096)); n = np.asarray(ref).astype(np.float32) / 255
+        ref = load(m['normal'] or m['rough'][0], min(size, FINE.get(size_of, size), max(256, size // 2) if small and not base.startswith(RICH) else 4096)); n = np.asarray(ref).astype(np.float32) / 255
         if not m['normal']: n = np.stack([np.full(n.shape[:2], .5)] * 2 + [n[..., 0]], -1)
         if isinstance(m['rough'], list): g = load(m['rough'][0], size).resize(ref.size, Image.LANCZOS); rough = np.asarray(g)[..., 'RGB'.index(m['rough'][1])].astype(np.float32) / 255
         else: rough = np.full(n.shape[:2], m['rough'])
