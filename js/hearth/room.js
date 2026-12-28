@@ -14,12 +14,12 @@ import { Air } from './air.js';
 import { Post } from './lens.js';
 
 export const TABLE = .74;                                     // the console the deck stands on
-const HERE = new URL('../../assets/hearth/', import.meta.url).href, VERSION = '0';      // written by tools/hearth/pack.py: a new room, a new address
+const HERE = new URL('../../assets/hearth/', import.meta.url).href, VERSION = '0d1dde02';      // written by tools/hearth/pack.py: a new room, a new address
 const GRATE = new THREE.Vector3(-2.4, .36, -3.955);           // middle of the firebox floor
 const PROBE = new THREE.Vector3(-1.7, 1.25, -1.1), DESK = new THREE.Vector3(-.1, .98, .02);            // where the reflections are taken: the room's, and the console's for what stands on it
 const LO = new THREE.Vector3(-5, 0, -4.2), HI = new THREE.Vector3(2, 2.9, 2.4);
 // how much of the fire's own light the things in and around it show (see FRAG): from where on it is held back, and how firmly
-const HOLD = { firebox: [.002, .45], 'fire-embers': [.002, .45], 'fire-logs': [.003, .45], 'wrought-iron': [.5, .62], iron: [.10, .62], hearthstone: [.08, .5], slab: [.12, .5] };
+const HOLD = { firebox: [.002, .45], 'fire-embers': [.002, .45], 'fire-logs': [.003, .45], 'wrought-iron': [.5, .62], iron: [.10, .62], hearthstone: [.08, .5], slab: [.12, .5], beam: [2.5, .62] };
 const FLAME = .32;                                            // height of the fire's middle over the grate
 
 // ---------- the material ----------

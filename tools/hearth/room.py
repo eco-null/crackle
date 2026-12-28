@@ -149,10 +149,10 @@ def furnish(M):
     ph('fancy_picture_frame_01', (FX + .02, BREAST - .055, MANTEL + .22), 0, 1.02, 2400, bake='map', dens=1.6)
     ph('wooden_candlestick', (FX - .92, my, MANTEL), 0, .92, 1800); CANDLES.append((FX - .92, my, 0, .026))
     ph('wooden_candlestick', (FX - .78, my + .035, MANTEL), 70, .70, 1800); CANDLES.append((FX - .78, my + .035, 0, .026))
-    ph('mantel_clock_01', (FX + .30, my - .01, MANTEL), 0, .80, 4000)
+    without(ph('mantel_clock_01', (FX + .30, my - .01, MANTEL), 0, .80, 4000), 'glass')
     ph('brass_vase_03', (FX + .86, my, MANTEL), 0, .62, 2500)
     # ---- the corner left of the fire ----
-    ph('vintage_grandfather_clock_01', (-4.60, 3.93, 0), 0, 1., 9000, bake='map', dens=1.1)
+    without(ph('vintage_grandfather_clock_01', (-4.60, 3.93, 0), 0, 1., 9000, bake='map', dens=1.1), 'glass')
     pot = abo('B07QC6X16K', (-4.50, 3.10, 0), 15, 1.12, 3000); pz = bounds(pot)[1].z - .05; dirt = ph_pbr('brown_mud_leaves_01', res='1k', as_='soil', tint=(.35, .28, .22)); soil((-4.50, 3.10, pz), .150, dirt)
     tree = ph('pachira_aquatica_01', (-4.50, 3.12, pz - .02), 40, .92, None, only=['bark_d', 'leaves_d'])
     # ---- by the window ----

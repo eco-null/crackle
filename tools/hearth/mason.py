@@ -130,7 +130,7 @@ def surround(OPEN_W, OPEN_H):
         A.put(6, 6, C=C, N=N, R=R); lay(G, us2, vs2, 6, 6, S)
         # mortar: a core a little behind the faces, which also keeps the light in
         S = Sheet(.26, .26, PX); P = np.stack([S.u, S.v, 0 * S.u], -1); n = lambda c, s, o=1, g=.5: noise(P, c, 700 + s, o, g); H = .0005 * n(.012, 1, 3) + .00030 * n(.0022, 2, 2, .8); C = np.array([.235, .195, .150], 'f4') * (1 + .14 * n(.0022, 2, 2, .8) + .12 * n(.05, 3, 3))[..., None]; x0, y0 = cur if cur[0] + S.nw + 6 < A.n else (6, cur[1] + line + 10)
-        A.put(x0, y0, C=C, N=normal(*slopes(H, S.px)), R=np.full(S.u.shape, .95, 'f4')); j = .0055
+        A.put(x0, y0, C=C, N=normal(*slopes(H, S.px)), R=np.full(S.u.shape, .95, 'f4')); j = CHAMFER + .001                    # (further back than the worn edge is deep, or its corner looks out of the stone)
         def box(x0_, x1_, y0_, y1_, z0_, z1_):
             for (o, a, b) in (((x0_, y0_, z0_), (x1_ - x0_, 0, 0), (0, 0, z1_ - z0_)), ((x1_, y0_, z0_), (0, y1_ - y0_, 0), (0, 0, z1_ - z0_)), ((x0_, y1_, z0_), (0, y0_ - y1_, 0), (0, 0, z1_ - z0_)), ((x0_, y1_, z0_), (x1_ - x0_, 0, 0), (0, y0_ - y1_, 0)), ((x0_, y0_, z1_), (x1_ - x0_, 0, 0), (0, y1_ - y0_, 0))):
                 o, a, b = map(np.array, (o, a, b)); la, lb = np.linalg.norm(a), np.linalg.norm(b); na, nb = max(1, round(la / .10)), max(1, round(lb / .06)); s, t = np.linspace(0, 1, na + 1), np.linspace(0, 1, nb + 1); G = o + s[None, :, None] * a + t[:, None, None] * b; fold = lambda q: .004 + .25 * abs((q * 1.0 / .25 + 1) % 2 - 1)
