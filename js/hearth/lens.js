@@ -158,6 +158,7 @@ export class Post {
 
   dispose() {
     for (const t of [this.solid, this.lit, ...this.ao, this.small, this.seen, ...this.film, ...this.down, ...this.up]) t.dispose();
-    for (const q of [this.occlude, this.even, this.lay, this.shrink, this.grow, this.lens, this.gather]) { q.material.dispose(); q.dispose(); }
+    for (const q of this.passes) { q.material.dispose(); q.dispose(); }
   }
+  get passes() { return [this.occlude, this.even, this.lay, this.shrink, this.grow, this.lens, this.gather]; }
 }

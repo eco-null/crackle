@@ -1894,7 +1894,7 @@ export class Turntable {
     document.addEventListener('visibilitychange', () => this.settle(2500));
     webFonts.then(() => this.touch());
     // a graphics driver can restart or take the context away (a TV waking up, a laptop changing GPU)
-    canvas.addEventListener('webglcontextlost', () => { this.lost = true; });
+    canvas.addEventListener('webglcontextlost', () => { this.lost = true; if (this.live) { this.live.dispose(); this.live = null; this.liveIn = 0; } });
     canvas.addEventListener('webglcontextrestored', () => this.restore());
 
     this.last = performance.now();
@@ -2115,20 +2115,21 @@ export class Turntable {
   openLive(id) {
     if ((this.liveId || null) === (id || null)) return;
     this.liveId = id || null;
+    if (this.liveComing) { this.liveComing.quit(); this.liveComing = null; this.onLive?.(false); }          // left before it had arrived
     if (!id) return;                                               // faded out and let go in stepLive
-    this.liveGoing?.dispose(); this.liveGoing = null;
-    if (this.live) { this.live.dispose(); this.live = null; this.liveIn = 0; }
+    if (this.live) {
+      if (this.live.id === id) { this.liveLit = false; return; }          // back before it had gone
+      this.live.dispose(); this.live = null; this.liveIn = 0;
+    }
     if (navigator.connection?.saveData) return;                    // some megabytes: whoever saves data keeps the photo
-    const failed = (e) => { console.warn('the room stays a photo:', e); if (this.liveId === id) this.onLive?.(null); };
     import('./hearth/room.js').then(({ HearthRoom }) => {
-      if (this.liveId !== id) return;
-      const room = new HearthRoom(this.renderer, { quality: this.tier, calm: () => reduceMotion.matches, frugal: matchMedia('(pointer: coarse)').matches });
-      this.liveTier = this.tier; this.liveComing = room;
-      return room.load((part) => { if (this.liveId === id) this.onLive?.(part); }).then(() => {
-        if (this.liveId !== id || room.gone) { room.dispose(); return; }
-        this.live = room; this.liveComing = null; this.liveLit = false; this.onLive?.(1); this.touch();
-      });
-    }).catch(failed);
+      if (this.liveId !== id || this.live || this.liveComing) return;
+      const room = this.liveComing = new HearthRoom(this.renderer, { quality: this.tier, calm: () => reduceMotion.matches, frugal: matchMedia('(pointer: coarse)').matches || navigator.deviceMemory <= 4 }), awaited = () => this.liveComing === room;
+      return room.load((part) => { if (awaited()) this.onLive?.(part); }).then(() => {
+        if (!awaited()) { room.dispose(); return; }
+        this.live = room; room.id = id; room.setQuality(this.tier); this.liveComing = null; this.liveLit = false; this.onLive?.(1); this.touch();
+      }, (e) => { room.dispose(); if (awaited()) { this.liveComing = null; throw e; } });
+    }).catch((e) => { console.warn('the room stays a photo:', e); if (this.liveId === id) this.onLive?.(null); });
   }
 
   stepLive(dt, calm) {
@@ -2168,7 +2169,7 @@ export class Turntable {
     this.relight();
     for (const p of [this.aoShot, ...this.mirrors, this.tableMirror]) p.forget();
     this.accum.reset(); this.picture0 = null;
-    this.live?.restore(); this.liveLit = false;
+    if (this.liveId) { const id = this.liveId; this.openLive(null); this.openLive(id); }          // the room comes anew, its photo before it
     this.tableShade.empty = true;
     this.touch();
     this.born = performance.now();
@@ -2185,7 +2186,7 @@ export class Turntable {
 
   applyQuality() {
     const name = this.quality === 'auto' ? this.tierAuto : this.quality, T = TIERS[name];
-    this.tier = name; this.T = T;
+    this.tier = name; this.T = T; this.live?.setQuality(name);
     if (this.sceneRT.samples !== T.msaa) { this.sceneRT.samples = T.msaa; this.sceneRT.dispose(); }
     this.ao.enabled = T.ao;
     for (const p of [this.aoShot, ...this.mirrors, this.tableMirror]) p.forget();

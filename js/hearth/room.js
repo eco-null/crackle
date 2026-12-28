@@ -224,14 +224,16 @@ export class HearthRoom {
   constructor(renderer, { quality = 'high', calm = () => false, frugal = false } = {}) {
     this.renderer = renderer; this.quality = LEVELS[quality] ? quality : 'high'; this.q = { ...LEVELS[this.quality], ...frugal && { size: .5 } }; this.calm = calm;
     this.scene = new THREE.Scene(); this.root = new THREE.Group(); this.root.scale.setScalar(100); this.root.position.y = -TABLE * 100; this.scene.add(this.root);
-    this.ready = false; this.level = 1; this.time = 0; this.all = [];
-    if (this.q.mirror) this.mirror = this.own(new THREE.WebGLRenderTarget(8, 8, { type: THREE.HalfFloatType, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter })); this.mirrorAt = { value: new THREE.Vector4() };
+    this.ready = false; this.level = 1; this.time = 0; this.all = []; this.stop = new AbortController();
+    if (this.q.mirror) this.mirror = this.reflection(); this.mirrorAt = { value: new THREE.Vector4() };
     const v = (x) => ({ value: x });
     this.u = { uLo: v(new THREE.Vector3()), uSpan: v(1), uEye: v(new THREE.Vector3()), uSway: v(new THREE.Vector3(1, 1, 1)), uFire: v(1), uLamps: v(1), uTaking: v(0), uBakes: v(new THREE.Vector2(1, 1)), uSpec: v(3.2), uCut: v(-9), shine: v(null), shineDesk: v(null), fromS: v(null), fromF: v(null) };
   }
 
+  // nobody waits for it any more: what is still on its way need not come
+  quit() { this.gone = true; this.stop.abort(); }
   dispose() {
-    this.gone = true;
+    this.quit();
     for (const x of this.all) x.dispose();
     this.fire?.dispose(); this.candles?.dispose(); this.air?.dispose(); this.post?.dispose();
   }
@@ -240,7 +242,13 @@ export class HearthRoom {
   // onPart: how much of the way is done, 0..1
   async load(onPart) {
     let done = 0, total = 1; const step = () => onPart?.(Math.min(1, ++done / total));
-    const get = async (name) => { const r = await fetch(`${HERE}${name}?v=${VERSION}`); if (!r.ok) throw new Error(`${name}: ${r.status}`); return r; };
+    // (two hundred files: one that stumbles on the way is asked for again before the room is given up)
+    const get = async (name, again = 2) => {
+      try { const r = await fetch(`${HERE}${name}?v=${VERSION}`, { signal: this.stop.signal }); if (!r.ok) throw new Error(`${name}: ${r.status}`); return r; }
+      catch (e) { if (this.gone || !again) throw e; await new Promise((k) => setTimeout(k, 1500 / again)); return get(name, again - 1); }
+    };
+    // Straight to the graphics card, one by one as they come, and out of the page's own memory: together they are most of a gigabyte. After a lost context the room is fetched anew.
+    const hand = (t) => { const bm = t.image; this.renderer.initTexture(t); bm.close(); };
     const raw = (await inflate(await (await get('room.bin')).arrayBuffer())).buffer, size = new DataView(raw).getUint32(4, true), head = this.head = JSON.parse(new TextDecoder().decode(new Uint8Array(raw, 8, size))), part = ([at, n]) => new Uint8Array(raw, 8 + size + at, n);
     await MeshoptDecoder.ready;
     const names = new Set(head.materials.flatMap((m) => [m.map, m.relief, m.metalMap, m.glowMap, m.emitMap]).filter(Boolean)), maps = {};
@@ -249,11 +257,12 @@ export class HearthRoom {
     total = names.size + 3; step();
     const picture = async (name) => {
       const light = /^(light|fire|sway|from|glare)-[ab]$/.test(name), blob = await (await get(`${name}.webp`)).blob(), how = { premultiplyAlpha: 'none', colorSpaceConversion: 'none' }; let bm = await createImageBitmap(blob, how);
-      const long = Math.max(bm.width, bm.height), k = light || long <= 256 ? 1 : this.q.size < 1 ? .5 : long > this.q.cap && !/^(fire|stone|floor)/.test(name) ? this.q.cap / long : 1;
+      const long = Math.max(bm.width, bm.height), k = light || long <= 256 ? 1 : this.q.size < 1 ? .5 : long > this.q.cap && !/^(fire-|stone|floor)/.test(name) ? this.q.cap / long : 1;
       if (k < 1) { const less = await createImageBitmap(bm, { ...how, resizeWidth: Math.round(bm.width * k), resizeHeight: Math.round(bm.height * k), resizeQuality: 'high' }); bm.close(); bm = less; }
-      const t = this.own(new THREE.Texture(bm)); t.flipY = false; t.premultiplyAlpha = false; t.needsUpdate = true;
+      if (this.gone) { bm.close(); return; }
+      const t = this.own(new THREE.Texture(bm)); t.flipY = false; t.premultiplyAlpha = false; t.needsUpdate = true; if (/-[mg]$/.test(name)) t.format = THREE.RedFormat;           // metal and glow: one number
       if (!light) { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = Math.min(this.q.aniso, this.renderer.capabilities.getMaxAnisotropy()); if (!/-[nmg]$/.test(name)) t.colorSpace = THREE.SRGBColorSpace; } else { t.generateMipmaps = false; t.minFilter = THREE.LinearFilter; }
-      maps[name] = t; step();
+      hand(t); maps[name] = t; step();
     };
     // the fire's film, as it comes: its numbers are no colours
     const reel = async (name) => {
@@ -267,10 +276,12 @@ export class HearthRoom {
     for (const [name, m] of Object.entries(head.maps)) { const t = this.own(new THREE.DataTexture(new Uint16Array((await inflate(part(m.base))).buffer), m.w, m.h, THREE.RGBAFormat, THREE.HalfFloatType)); t.minFilter = t.magFilter = THREE.LinearFilter; t.needsUpdate = true; base[name] = t; }
     for (const [i, key] of [[0, 'fromS'], [1, 'fromF']]) { const [x, y, z] = head.grid, t = this.own(new THREE.Data3DTexture(await inflate(part(head.gridData[i])), x, y, z)); t.minFilter = t.magFilter = THREE.LinearFilter; t.unpackAlignment = 1; t.needsUpdate = true; this.u[key].value = t; }
     this.u.uLo.value.fromArray(head.lo); this.u.uSpan.value = head.span; this.maps = maps; this.baseMaps = base;
-    this.fire = new Fire(this.renderer, { quality: this.quality, film: await burning });
+    this.fire = new Fire(this.renderer, { quality: this.quality, film: await burning }); hand(this.fire.film.map); hand(this.fire.film.way);
     // the meshes, one to a material and atlas
     this.solid = new THREE.Group(); this.root.add(this.solid); this.dark = this.own(new THREE.DataTexture(new Uint8Array(4), 1, 1)); this.dark.needsUpdate = true;
+    let since = performance.now(); const breathe = async () => { if (performance.now() - since > 12) { await new Promise((k) => setTimeout(k)); since = performance.now(); } };          // the record plays on meanwhile
     for (const m of head.meshes) {
+      await breathe(); if (this.gone) return;
       const verts = new Uint8Array(m.count * m.stride), idx = new Uint8Array(m.indices * 4); MeshoptDecoder.decodeVertexBuffer(verts, m.count, m.stride, part(m.v)); MeshoptDecoder.decodeIndexBuffer(idx, m.indices, 4, part(m.i));
       const g = this.own(new THREE.BufferGeometry()), ib = new THREE.InterleavedBuffer(new Uint16Array(verts.buffer), m.stride / 2), at = (n, o, norm) => new THREE.InterleavedBufferAttribute(ib, n, o, norm);
       g.setAttribute('position', at(3, 0, true)); g.setAttribute('normal', at(2, 4, true)); g.setAttribute('uv', at(2, 6, true));
@@ -283,8 +294,27 @@ export class HearthRoom {
     this.candles = new Candles(head.candles.map(([x, y, z]) => new THREE.Vector3(x, z, -y)), { height: head.candles[0]?.[3] || .026 }); this.root.add(this.candles.group);
     this.air = new Air({ maps, quality: this.q, head }); this.root.add(this.air.group);
     this.post = new Post(this.renderer, this.q);
+    await this.compile(); if (this.gone) return;
     this.reflect(); step(); this.ready = true;
   }
+
+  // Forty programs at once would hold the page up for as long as they take: the driver gets them all, and the page goes on until they are done.
+  // (They are made for a picture, not for the page: another colour space, another program.)
+  async compile() {
+    const r = this.renderer, was = r.getRenderTarget(), eye = new THREE.PerspectiveCamera(), passes = new THREE.Group(), sheet = new THREE.PlaneGeometry(2, 2); for (const q of this.post.passes) passes.add(new THREE.Mesh(sheet, q.material));
+    r.setRenderTarget(this.post.solid); const done = [r.compileAsync(this.scene, eye), r.compileAsync(passes, eye)]; r.setRenderTarget(was); await Promise.all(done); sheet.dispose();
+  }
+
+  // Another tier while the room stands: its camera and its mirror change at once, the pictures stay as they came.
+  setQuality(quality) {
+    if (!LEVELS[quality] || quality === this.quality) return;
+    const { size, cap, probe, aniso } = this.q, top = this.solid.children.find((m) => m.name === 'library-top')?.material; this.quality = quality; this.q = { ...LEVELS[quality], size, cap, probe, aniso };
+    this.post.dispose(); this.post = new Post(this.renderer, this.q);
+    if (!this.q.mirror === !this.mirror) return;
+    if (this.mirror) { this.mirror.dispose(); this.mirror = null; delete top?.defines.MIRROR; } else { this.mirror = this.reflection(); if (top) { top.defines.MIRROR = ''; Object.assign(top.uniforms, { mirror: { value: this.mirror.texture }, uMirror: this.mirrorAt }); } }
+    if (top) top.needsUpdate = true;
+  }
+  reflection() { return this.own(new THREE.WebGLRenderTarget(8, 8, { type: THREE.HalfFloatType, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter })); }
 
   material(m, kind, uv) {
     const T = this.maps, v = (x) => ({ value: x }), d = { FINER: '-.6' }, small = kind === 'V', k = kind.toLowerCase();
@@ -318,8 +348,6 @@ export class HearthRoom {
     r.setRenderTarget(out); q.render(r); r.setRenderTarget(was); q.material.dispose(); q.dispose(); cube.dispose(); return out;
   }
 
-  // after a lost context: the pictures come back by themselves, what was drawn does not
-  restore() { if (this.ready) { this.fire.reset(); this.reflect(); } }
   get flicker() { return this.fire?.light.level ?? 1; }
   hearth = [-240, 6, -395];                                                  // the middle of the fire, in the deck's centimetres
   overview = { at: [155, 88, 205], to: [-200, 11, -300], fov: 58 };          // the whole room, from its corner (the deck's centimetres)

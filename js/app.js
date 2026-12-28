@@ -327,12 +327,12 @@ function placePhotos(v = tt.view, again = false) {
 tt.onView = (v) => placePhotos(v);
 // A room that is a place, not a photo, takes a moment to arrive; its photo stands there until then, and stays if it cannot come.
 tt.onLive = (part) => {
-  const el = $('#room'), on = part != null && part < 1;
+  const el = $('#room'), on = part != null && part !== false && part < 1;          // false: left before it had come
   el.classList.toggle('arriving', on);
   body.classList.toggle('arriving', on);
   $('#arriving').style.setProperty('--part', on ? part : part ? 1 : 0);
   if (part === 1) tellRoam();
-  if (part == null) toast('The room stays a picture for now: it could not be loaded.', true);
+  if (part === null) toast('The room stays a picture for now: it could not be loaded.', true);
 };
 // the table's own colour in the photo, where the deck will stand
 const tints = new Map();
